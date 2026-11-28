@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using DeliveryGame.Contracts;
+using Godot;
+
+namespace DeliveryGame.Transport;
+
+// Local authority implementation. The session adapter supplies confirmed player snapshots.
+public partial class VehicleAuthority : VehicleBody3D, IVehicleService
+{
+    public const ulong Id = 100;
+    public const float EmptyMassKg = 1200;
+    public Func<IEnumerable<PlayerSnapshot>> Players { get; set; } = () => Array.Empty<PlayerSnapshot>();
+    public Func<IEnumerable<RigidBody3D>> CargoBodies { get; set; } = () => Array.Empty<RigidBody3D>();
+    public event Action<CommandResolution>? CommandResolved;
+    public event Action<StateStamp>? SnapshotChanged;
+    public event Action<string, StateStamp>? VehicleChanged;
+    public StateStamp Stamp => new(1, tick, revision);
+    private ulong tick, inputTick;
+    private uint revision;
+    private double inputAge = 1, hornCooldown;
+    private bool cruise, latch = true;
+    private float cruiseSpeed;
+    private DriveInput input;
+    private readonly Dictionary<(uint, ulong, ulong), CommandResolution> receipts = new();
+    private readonly Dictionary<string, ulong?> seats = new() { ["driver"] = null, ["passenger"] = null };
+    private readonly Dictionary<string, Door> doors = new();
+    private CollisionShape3D ramp = null!;
+    private MeshInstance3D rampMesh = null!;
+    private sealed class Door
+    {
+        public bool Open;
+        public uint Revision;
+        public Vector3 Hinge, Offset, Size;
+        public float Angle;
+        public CollisionShape3D Shape = null!;
+        public MeshInstance3D Mesh = null!;
+    }
+
+    public override void _Ready()
+    {
+        Mass = EmptyMassKg;
+        CenterOfMassMode = CenterOfMassModeEnum.Custom;
+        CenterOfMass = new Vector3(0, .65f, 0);
+        Box("Floor", new(3, .3f, 8.8f), new(0, .55f, 0));
+        Box("Roof", new(3, .12f, 8.8f), new(0, 3.44f, 0));
+        Box("RightWall", new(.15f, 2.68f, 8.8f), new(1.425f, 2.04f, 0));
+        Box("LeftCargoWall", new(.15f, 2.68f, 5.8f), new(-1.425f, 2.04f, 1.35f));
+        Box("Front", new(3, 2.68f, .15f), new(0, 2.04f, -4.325f));
+        Box("DriverFrontFrame", new(.15f, 2.68f, .85f), new(-1.425f, 2.04f, -3.975f));
+        Box("DriverRearFrame", new(.15f, 2.68f, 1.05f), new(-1.425f, 2.04f, -2.025f));
+        Box("DriverTopFrame", new(.15f, .78f, 1), new(-1.425f, 2.99f, -3.05f));
+        Box("PartitionLeft", new(.8f, 2.68f, .15f), new(-.95f, 2.04f, -1.625f));
+        Box("PartitionRight", new(.8f, 2.68f, .15f), new(.95f, 2.04f, -1.625f));
+        Box("PartitionTop", new(1.1f, .78f, .15f), new(0, 2.99f, -1.625f));
+        Box("RearLeftFrame", new(.45f, 2.68f, .15f), new(-1.125f, 2.04f, 4.325f));
+        Box("RearRightFrame", new(.45f, 2.68f, .15f), new(1.125f, 2.04f, 4.325f));
+        Box("RearTopFrame", new(1.8f, .68f, .15f), new(0, 3.04f, 4.325f));
+        AddDoor("driver", new(-1.425f, .7f, -3.55f), new(0, .95f, .5f), new(.15f, 1.9f, 1), -Mathf.Pi / 2);
+        AddDoor("partition", new(-.55f, .7f, -1.625f), new(.55f, .95f, 0), new(1.1f, 1.9f, .12f), -Mathf.Pi / 2);
+        AddDoor("rear_left", new(-.9f, .7f, 4.325f), new(.45f, 1, 0), new(.9f, 2, .12f), -Mathf.Pi / 2);
+        AddDoor("rear_right", new(.9f, .7f, 4.325f), new(-.45f, 1, 0), new(.9f, 2, .12f), Mathf.Pi / 2);
+        // Ramp spans 2.10 m horizontally from the rear opening to the ground.
+        float angle = Mathf.Atan2(.7f, 2.1f);
+        (ramp, rampMesh) = Box("Ramp", new(1.8f, .08f, Mathf.Sqrt(2.1f * 2.1f + .7f * .7f)), new(0, .31f, 5.45f), new Basis(Vector3.Right, angle));
+        ramp.Disabled = true; rampMesh.Visible = false;
+        foreach (float x in new[] { -1.2f, 1.2f })
+        foreach (float z in new[] { -2.9f, 2.9f })
+        {
+            var wheel = new VehicleWheel3D { Position = new(x, .69f, z), WheelRadius = .45f,
+                WheelRestLength = .35f, SuspensionTravel = .2f, SuspensionStiffness = 35,
+                SuspensionMaxForce = 8000, DampingCompression = .8f, DampingRelaxation = 1,
+                UseAsSteering = z < 0, UseAsTraction = z > 0, WheelRollInfluence = .15f };
+            wheel.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = .45f, BottomRadius = .45f, Height = .3f },
+                Rotation = new Vector3(0, 0, Mathf.Pi / 2), MaterialOverride = new StandardMaterial3D { AlbedoColor = Colors.DimGray } });
+            AddChild(wheel);
+        }
+    }
+    private (CollisionShape3D, MeshInstance3D) Box(string name, Vector3 size, Vector3 position, Basis? basis = null)
+    {
+        var t = new Transform3D(basis ?? Basis.Identity, position);
+        var shape = new CollisionShape3D { Name = name, Shape = new BoxShape3D { Size = size }, Transform = t };
+        var mesh = new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Transform = t,
+            MaterialOverride = new StandardMaterial3D { AlbedoColor = name == "Roof" ? new Color(.3f, .5f, .6f, .25f) : Colors.SteelBlue,
+                Transparency = name == "Roof" ? BaseMaterial3D.TransparencyEnum.Alpha : BaseMaterial3D.TransparencyEnum.Disabled } };
+        AddChild(shape); AddChild(mesh); return (shape, mesh);
+    }
+    private void AddDoor(string name, Vector3 hinge, Vector3 offset, Vector3 size, float angle)
+    {
+        var (shape, mesh) = Box(name, size, hinge + offset);
+        doors.Add(name, new Door { Hinge = hinge, Offset = offset, Size = size, Angle = angle, Shape = shape, Mesh = mesh });
+    }
+    private Vector3 SeatPosition(string seat) => new(seat == "driver" ? -.65f : .65f, 1.15f, -3.1f);
+    private PlayerSnapshot? Player(ulong id) => Players().FirstOrDefault(p => p.PlayerId == id && p.LifeState == PlayerLifeState.Active);
+    private Vector3 ActorPosition(ulong id) => seats.FirstOrDefault(p => p.Value == id) is var seat && seat.Key != null
+        ? ToGlobal(SeatPosition(seat.Key)) : Player(id)!.Pose.PositionM;
+    private bool Reach(ulong actor, Vector3 point)
+    {
+        if (ActorPosition(actor).DistanceTo(point) > 2.2f) return false;
+        var ray = PhysicsRayQueryParameters3D.Create(ActorPosition(actor), point);
+        ray.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+        return GetWorld3D().DirectSpaceState.IntersectRay(ray).Count == 0;
+    }
+    private void Command(CommandKey key, ulong vehicleId, Func<ResultCode> action, string kind)
+    {
+        ResultCode code = key.RoundEpoch != 1 ? ResultCode.InvalidRound : Player(key.PlayerId) == null ? ResultCode.InvalidActor :
+            vehicleId != Id ? ResultCode.TargetMissing : ResultCode.Accepted;
+        var id = (key.RoundEpoch, key.PlayerId, key.RequestId);
+        if (code == ResultCode.Accepted && receipts.TryGetValue(id, out var old)) { CommandResolved?.Invoke(old); return; }
+        if (code == ResultCode.Accepted) code = action();
+        if (code == ResultCode.Accepted) revision++;
+        var result = new CommandResolution(key, code, vehicleId, Stamp, kind);
+        receipts[id] = result;
+        if (code == ResultCode.Accepted) { SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke(kind, Stamp); }
+        CommandResolved?.Invoke(result);
+    }
+    public void RequestEnterSeat(CommandKey key, ulong vehicleId, string seatId) => Command(key, vehicleId, () =>
+    {
+        if (!seats.ContainsKey(seatId)) return ResultCode.TargetMissing;
+        if (seats.Values.Contains(key.PlayerId)) return ResultCode.InvalidState;
+        if (seats[seatId].HasValue) return ResultCode.SeatOccupied;
+        if (LinearVelocity.Length() > .5f) return ResultCode.VehicleMoving;
+        if (!doors["driver"].Open || !Reach(key.PlayerId, ToGlobal(new(-1.5f, 1.2f, -3.1f)))) return ResultCode.OutOfReach;
+        seats[seatId] = key.PlayerId;
+        if (seatId == "driver") { input = default; inputTick = 0; inputAge = 0; }
+        return ResultCode.Accepted;
+    }, "SeatEntered");
+    private Vector3? SafeExit()
+    {
+        foreach (var local in new[] { new Vector3(-2.2f, .1f, -3.1f), new Vector3(-2.2f, .1f, -2) })
+        {
+            var candidate = ToGlobal(local);
+            var ray = PhysicsRayQueryParameters3D.Create(candidate + Vector3.Up * 2, candidate + Vector3.Down * 2);
+            ray.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+            var ground = GetWorld3D().DirectSpaceState.IntersectRay(ray);
+            if (ground.Count == 0 || ground["normal"].AsVector3().Dot(Vector3.Up) < .7f) continue;
+            var foot = ground["position"].AsVector3() + Vector3.Up * .02f;
+            var query = new PhysicsShapeQueryParameters3D { Shape = new CapsuleShape3D { Radius = .4f, Height = 1.2f },
+                Transform = new Transform3D(Basis.Identity, foot + Vector3.Up * .6f), Margin = .01f };
+            if (GetWorld3D().DirectSpaceState.IntersectShape(query).Count == 0) return foot;
+        }
+        return null;
+    }
+    public Vector3? LastConfirmedExit { get; private set; }
+    public void RequestExitSeat(CommandKey key) => Command(key, Id, () =>
+    {
+        var seat = seats.FirstOrDefault(p => p.Value == key.PlayerId);
+        if (seat.Key == null) return ResultCode.NotAuthorized;
+        if (LinearVelocity.Length() > .5f) return ResultCode.VehicleMoving;
+        if (!doors["driver"].Open) return ResultCode.InvalidState;
+        var point = SafeExit(); if (!point.HasValue) return ResultCode.NoSafeExit;
+        LastConfirmedExit = point; seats[seat.Key] = null;
+        if (seat.Key == "driver") StopDriver();
+        return ResultCode.Accepted;
+    }, "SeatExited");
+    private void StopDriver(bool publish = false)
+    {
+        bool changed = cruise;
+        cruise = false; cruiseSpeed = 0; input = default; EngineForce = 0; Brake = 50;
+        if (publish && changed) { revision++; SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke("InputExpired", Stamp); }
+    }
+    public void SubmitDriveInput(CommandKey key, ulong vehicleId, DriveInput value)
+    {
+        if (key.RoundEpoch != 1 || vehicleId != Id || seats["driver"] != key.PlayerId || Player(key.PlayerId) == null ||
+            key.InputTick <= inputTick || !float.IsFinite(value.ForwardAxis) || !float.IsFinite(value.SteeringAxis)) return;
+        inputTick = key.InputTick; inputAge = 0;
+        input = new(Mathf.Clamp(value.ForwardAxis, -1, 1), Mathf.Clamp(value.SteeringAxis, -1, 1), value.HandbrakeHeld);
+        if (cruise && (input.ForwardAxis < 0 || input.HandbrakeHeld))
+        { cruise = false; cruiseSpeed = 0; revision++; SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke("CruiseCancelled", Stamp); }
+    }
+    public void RequestToggleCruise(CommandKey key, ulong vehicleId) => Command(key, vehicleId, () =>
+    {
+        if (seats["driver"] != key.PlayerId) return ResultCode.NotAuthorized;
+        if (input.HandbrakeHeld || input.ForwardAxis < 0) return ResultCode.InvalidState;
+        cruise = !cruise; cruiseSpeed = cruise ? Math.Max(.5f, -GlobalBasis.Z.Dot(LinearVelocity)) : 0;
+        return ResultCode.Accepted;
+    }, "CruiseChanged");
+    public void RequestHorn(CommandKey key, ulong vehicleId) => Command(key, vehicleId, () =>
+    {
+        if (seats["driver"] != key.PlayerId) return ResultCode.NotAuthorized;
+        if (hornCooldown > 0) return ResultCode.Cooldown;
+        hornCooldown = 1; return ResultCode.Accepted;
+    }, "HornPlayed");
+    public void RequestSetRearLatch(CommandKey key, ulong vehicleId, bool latched, uint expected) => Command(key, vehicleId, () =>
+    {
+        if (!Reach(key.PlayerId, ToGlobal(new(0, 1.5f, 4.4f)))) return ResultCode.OutOfReach;
+        if (doors["rear_left"].Revision != expected) return ResultCode.StateChanged;
+        if (latched && (doors["rear_left"].Open || doors["rear_right"].Open)) return ResultCode.InvalidState;
+        if (latch != latched) { latch = latched; doors["rear_left"].Revision++; doors["rear_right"].Revision++; }
+        return ResultCode.Accepted;
+    }, "RearLatchChanged");
+    public void RequestSetDoor(CommandKey key, ulong vehicleId, string doorId, bool open, uint expected) => Command(key, vehicleId, () =>
+    {
+        if (!doors.TryGetValue(doorId, out var door)) return ResultCode.TargetMissing;
+        if (ActorPosition(key.PlayerId).DistanceTo(ToGlobal(door.Hinge + door.Offset)) > 2.2f) return ResultCode.OutOfReach;
+        if (!Reach(key.PlayerId, ToGlobal(door.Hinge + door.Offset))) return ResultCode.Obstructed;
+        if (door.Revision != expected) return ResultCode.StateChanged;
+        if (door.Open == open) return ResultCode.Accepted;
+        if (doorId.StartsWith("rear") && latch) return ResultCode.InvalidState;
+        if (LinearVelocity.Length() > .5f) return ResultCode.VehicleMoving;
+        for (int i = 1; i <= 12; i++)
+        {
+            float angle = door.Angle * (open ? i / 12f : 1 - i / 12f);
+            var basis = new Basis(Vector3.Up, angle);
+            var transform = new Transform3D(basis, door.Hinge + basis * door.Offset);
+            var query = new PhysicsShapeQueryParameters3D { Shape = door.Shape.Shape, Transform = GlobalTransform * transform,
+                Exclude = new Godot.Collections.Array<Rid> { GetRid() }, Margin = .005f };
+            if (GetWorld3D().DirectSpaceState.IntersectShape(query).Count > 0) return ResultCode.Obstructed;
+        }
+        var end = new Basis(Vector3.Up, open ? door.Angle : 0);
+        door.Shape.Transform = door.Mesh.Transform = new Transform3D(end, door.Hinge + end * door.Offset);
+        door.Open = open; door.Revision++;
+        ramp.Disabled = !(doors["rear_left"].Open && doors["rear_right"].Open);
+        rampMesh.Visible = !ramp.Disabled;
+        return ResultCode.Accepted;
+    }, "DoorChanged");
+    public void RequestRoadsideRecovery(CommandKey key, ulong vehicleId) => Command(key, vehicleId, () => ResultCode.InvalidState, "E07NotImplemented");
+
+    private (float Load, float Occupants, Vector3 Center) LoadState()
+    {
+        float load = 0, occupants = 0, total = EmptyMassKg;
+        var moment = new Vector3(0, .65f, 0) * total;
+        foreach (var player in Players().Where(p => p.LifeState == PlayerLifeState.Active).DistinctBy(p => p.PlayerId))
+        {
+            var seat = seats.FirstOrDefault(p => p.Value == player.PlayerId);
+            if (seat.Key == null && player.SupportedVehicleId != Id) continue;
+            float mass = Math.Max(0, player.BodyMassKg); occupants += mass; total += mass;
+            moment += mass * (seat.Key != null ? SeatPosition(seat.Key) : ToLocal(player.Pose.PositionM));
+        }
+        foreach (var cargo in CargoBodies().Where(GodotObject.IsInstanceValid).DistinctBy(b => b.GetInstanceId()))
+        {
+            var local = ToLocal(cargo.GlobalPosition);
+            if (Math.Abs(local.X) > 1.35f || local.Z < -1.55f || local.Z > 4.25f || local.Y < .7f || local.Y > 3.38f) continue;
+            var ray = PhysicsRayQueryParameters3D.Create(cargo.GlobalPosition, cargo.GlobalPosition + Vector3.Down * 3);
+            ray.Exclude = new Godot.Collections.Array<Rid> { cargo.GetRid() };
+            var support = GetWorld3D().DirectSpaceState.IntersectRay(ray);
+            if (support.Count == 0 || support["collider"].AsGodotObject() != this) continue;
+            load += cargo.Mass; total += cargo.Mass; moment += local * cargo.Mass;
+        }
+        return (load, occupants, moment / total);
+    }
+    public override void _PhysicsProcess(double delta)
+    {
+        tick++; inputAge += delta; hornCooldown = Math.Max(0, hornCooldown - delta);
+        foreach (var seat in seats.Where(p => p.Value.HasValue && Player(p.Value.Value) == null).Select(p => p.Key).ToArray())
+        { seats[seat] = null; if (seat == "driver") StopDriver(); revision++; SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke("OccupantDisconnected", Stamp); }
+        // Dynamic cargo already exerts contact forces; do not add its mass to the chassis a second time.
+        var occupants = Players().Where(p => seats.Values.Contains(p.PlayerId) && p.LifeState == PlayerLifeState.Active).DistinctBy(p => p.PlayerId).ToArray();
+        Mass = EmptyMassKg + occupants.Sum(p => Math.Max(0, p.BodyMassKg));
+        CenterOfMass = (new Vector3(0, .65f, 0) * EmptyMassKg + occupants.Aggregate(Vector3.Zero,
+            (sum, p) => sum + SeatPosition(seats.First(s => s.Value == p.PlayerId).Key) * p.BodyMassKg)) / Mass;
+        if (!seats["driver"].HasValue || inputAge > .3) { StopDriver(true); return; }
+        Brake = input.HandbrakeHeld || input.ForwardAxis < 0 ? 50 : 0;
+        Steering = input.SteeringAxis * .45f;
+        // VehicleBody3D points +Z by default; negative engine force drives the specified -Z front.
+        EngineForce = Brake > 0 ? 0 : cruise ? -Mathf.Clamp((cruiseSpeed + GlobalBasis.Z.Dot(LinearVelocity)) * 100, 0, 800) : -Math.Max(0, input.ForwardAxis) * 800;
+    }
+    public VehicleSnapshot? ReadVehicle(ulong vehicleId)
+    {
+        if (vehicleId != Id) return null;
+        var load = LoadState();
+        return new(Id, Stamp, new(GlobalPosition, GlobalBasis.GetRotationQuaternion(), LinearVelocity, AngularVelocity, revision),
+            LinearVelocity.Length(), Mathf.RadToDeg(Mathf.Atan2(GlobalBasis.X.Y, GlobalBasis.Y.Y)), load.Load, load.Occupants,
+            EmptyMassKg + load.Load + load.Occupants, Mass, load.Center, seats["driver"].HasValue, Math.Abs(EngineForce) / 800, 0,
+            seats.Select(s => new SeatSnapshot(s.Key, s.Value, GlobalTransform * new Transform3D(Basis.Identity, SeatPosition(s.Key)),
+                new[] { ToGlobal(new Vector3(-2.2f, .1f, -3.1f)), ToGlobal(new Vector3(-2.2f, .1f, -2)) })).ToArray(),
+            doors.Select(d => new DoorSnapshot(d.Key, d.Value.Open, d.Key.StartsWith("rear") ? latch ? DoorLatchState.Latched : DoorLatchState.Unlatched : null, d.Value.Revision)).ToArray(),
+            cruise, cruiseSpeed, (float)hornCooldown, 35, 60, GlobalBasis.Y.Dot(Vector3.Up) < .3f, false, false, "E07NotImplemented");
+    }
+}
