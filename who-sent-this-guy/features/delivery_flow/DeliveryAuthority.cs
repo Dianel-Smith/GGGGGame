@@ -89,7 +89,8 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
             {
                 var local = Vehicle.ToLocal(b.GlobalPosition);
                 return Math.Abs(local.X) < 2 && local.Y > 0 && local.Y < 4 && local.Z > -2 && local.Z < 5;
-            }) || Gel.ReadGelState().Connections.Count > 0;
+            }) || Gel.ReadGelState().Connections.Any(link =>
+                link.EntityAId == VehicleAuthority.Id || link.EntityBId == VehicleAuthority.Id);
         Vehicle.BeforeRecovery = () => Incidents.Cancel("VehicleRecovery");
         Vehicle.CargoBodies = () => Cargo.TransportBodies;
         Gel.BindCargo(Cargo);
