@@ -18,7 +18,8 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
     public event Action<GameplayEvent>? GameplayEventRaised;
-    public StateStamp Stamp => new(1, tick, revision);
+    public uint RoundEpoch { get; init; } = 1;
+    public StateStamp Stamp => new(RoundEpoch, tick, revision);
     public IReadOnlyDictionary<ulong, CargoBody> Bodies => bodies;
     public IEnumerable<RigidBody3D> TransportBodies => bodies.Values.Where(b => !b.Freeze);
     public Vector3 LastCombinedForce { get; private set; }
@@ -28,6 +29,29 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     private readonly Dictionary<ulong, double> ages = new(), overreach = new();
     private readonly Dictionary<(uint, ulong, ulong), CommandResolution> receipts = new();
     private readonly List<(GameplayEventKind Kind, ulong Entity, ulong? Actor, GameplayEventPayload Payload)> events = new();
+    public string? OrderId { get; set; }
+    private readonly Dictionary<ulong, CargoStatus> orderStatus = new();
+    private readonly HashSet<ulong> retired = new();
+    private bool cageLeft;
+    public void SetOrderStatus(ulong id, CargoStatus status, bool leaveCage = false)
+    {
+        orderStatus[id] = status;
+        if (status is not (CargoStatus.Delivered or CargoStatus.Lost)) return;
+        if (id == CageId) cageLeft = leaveCage;
+        var entities = id == CageId ? (leaveCage ? new[] { ChickenId } : new[] { ChickenId, CageId }) : new[] { id };
+        foreach (ulong entity in entities)
+        {
+            retired.Add(entity);
+            foreach (var actor in grips.Values.Where(g => g.TargetEntityId == entity).Select(g => g.PlayerId).ToArray())
+                Release(actor, "OrderOutcome");
+            var body = bodies[entity];
+            body.Freeze = true;
+            body.CollisionLayer = body.CollisionMask = 0;
+            body.Visible = status == CargoStatus.Delivered;
+            EntityInvalidated?.Invoke(entity, "OrderOutcome");
+        }
+        revision++;
+    }
     private uint revision, conditionRevision, doorRevision;
     private ulong tick, eventId;
     private double elapsed, lastTankHit = -10;
@@ -84,7 +108,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     }
     private void Command(CommandKey k, ulong cargoId, Func<ResultCode> action)
     {
-        ResultCode code = k.RoundEpoch != 1 ? ResultCode.InvalidRound : Player(k.PlayerId) == null ? ResultCode.InvalidActor : ResultCode.Accepted;
+        ResultCode code = k.RoundEpoch != RoundEpoch ? ResultCode.InvalidRound : Player(k.PlayerId) == null ? ResultCode.InvalidActor : ResultCode.Accepted;
         var id = (k.RoundEpoch, k.PlayerId, k.RequestId);
         if (code == ResultCode.Accepted && receipts.TryGetValue(id, out var cached)) { CommandResolved?.Invoke(cached); return; }
         if (code == ResultCode.Accepted && ReadCargo(cargoId) == null) code = ResultCode.TargetMissing;
@@ -96,6 +120,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     {
         entity = target ?? cargo;
         if (!bodies.ContainsKey(entity) || CargoOf(entity) != cargo) return ResultCode.TargetMissing;
+        if (retired.Contains(entity)) return ResultCode.InvalidState;
         if (entity == ChickenId && inCage) return ResultCode.InvalidState;
         if (cargo == TankId && tankState == FishTankState.Broken) return ResultCode.InvalidState;
         return ResultCode.Accepted;
@@ -112,11 +137,11 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     public CargoSnapshot? ReadCargo(ulong id)
     {
         if (id != CageId && id != TankId && id != BallId) return null;
-        CargoCondition? condition = id == CageId ? new ChickenCondition(ChickenId, inCage, Pose(bodies[ChickenId]), doorOpen, doorRevision) :
+        CargoCondition? condition = id == CageId ? new ChickenCondition(ChickenId, inCage, Pose(bodies[ChickenId]), doorOpen, doorRevision, cageLeft) :
             id == TankId ? new FishTankCondition(tankState) : null;
-        return new(id, id == CageId ? "chicken_cage" : id == TankId ? "fish_tank" : "bomb", null, Stamp, Pose(bodies[id]),
-            id == CageId ? 14 : bodies[id].Mass, ReadParticipants(id), GelConnections().Where(l => CargoOf(l.EntityAId) == id || CargoOf(l.EntityBId) == id).Select(l => l.ConnectionId).ToArray(), id == TankId && tankState == FishTankState.Broken ? 0 : 1,
-            condition, id == CageId ? conditionRevision : (uint)tankState, id == TankId && tankState == FishTankState.Broken ? CargoStatus.Destroyed : CargoStatus.Pending);
+        return new(id, id == CageId ? "chicken_cage" : id == TankId ? "fish_tank" : "bomb", OrderId, Stamp, Pose(bodies[id]),
+            id == CageId ? 14 : bodies[id].Mass, ReadParticipants(id), GelConnections().Where(l => CargoOf(l.EntityAId) == id || CargoOf(l.EntityBId) == id).Select(l => l.ConnectionId).ToArray(), orderStatus.GetValueOrDefault(id) == CargoStatus.Lost || id == TankId && tankState == FishTankState.Broken ? 0 : 1,
+            condition, id == CageId ? conditionRevision : (uint)tankState, id == TankId && tankState == FishTankState.Broken && !retired.Contains(id) ? CargoStatus.Destroyed : orderStatus.GetValueOrDefault(id));
     }
     public void RequestGrab(CommandKey k, ulong cargo, Vector3 localPoint, ulong? target = null) => Command(k, cargo, () =>
     {
@@ -143,14 +168,14 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     });
     public void SubmitGripTarget(CommandKey k, ulong cargo, Vector3 position, Quaternion rotation, ulong? target = null)
     {
-        if (k.RoundEpoch != 1 || Player(k.PlayerId) == null || !position.IsFinite() || !rotation.IsFinite() || rotation.LengthSquared() < .01f ||
+        if (k.RoundEpoch != RoundEpoch || Player(k.PlayerId) == null || !position.IsFinite() || !rotation.IsFinite() || rotation.LengthSquared() < .01f ||
             !grips.TryGetValue(k.PlayerId, out var g) || g.CargoId != cargo || g.TargetEntityId != (target ?? cargo) || k.InputTick <= g.LastInputTick) return;
         if (Player(k.PlayerId)!.Pose.PositionM.DistanceTo(position) > 2.2f) return;
         grips[k.PlayerId] = g with { TargetPositionM = position, TargetRotation = rotation.Normalized(), LastInputTick = k.InputTick }; ages[k.PlayerId] = 0;
     }
     public void RequestSetCageDoor(CommandKey k, ulong cargo, bool open, uint expected) => Command(k, cargo, () =>
     {
-        if (cargo != CageId) return ResultCode.InvalidState;
+        if (cargo != CageId || retired.Contains(CageId)) return ResultCode.InvalidState;
         if (expected != doorRevision) return ResultCode.StateChanged;
         var cage = bodies[CageId]; var code = Reach(k.PlayerId, cage, cage.ToGlobal(new(0, 0, .3f)));
         if (code != ResultCode.Accepted) return code;
@@ -169,7 +194,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     });
     public void RequestReturnChickenToCage(CommandKey k, ulong cargo, uint expected) => Command(k, cargo, () =>
     {
-        if (cargo != CageId || inCage) return ResultCode.InvalidState;
+        if (cargo != CageId || retired.Contains(ChickenId) || inCage) return ResultCode.InvalidState;
         if (expected != conditionRevision) return ResultCode.StateChanged;
         if (ReturnRequiresOpenDoor && !doorOpen) return ResultCode.InvalidState;
         if (!grips.TryGetValue(k.PlayerId, out var g) || g.TargetEntityId != ChickenId) return ResultCode.NotAuthorized;
@@ -185,7 +210,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
         Queue(GameplayEventKind.CargoConditionChanged, ChickenId, k.PlayerId, new CargoConditionChangedPayload(CageId, Chicken(), conditionRevision));
         return ResultCode.Accepted;
     });
-    private ChickenCondition Chicken() => new(ChickenId, inCage, Pose(bodies[ChickenId]), doorOpen, doorRevision);
+    private ChickenCondition Chicken() => new(ChickenId, inCage, Pose(bodies[ChickenId]), doorOpen, doorRevision, cageLeft);
     public override void _PhysicsProcess(double delta)
     {
         tick++; elapsed += delta;
@@ -214,7 +239,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
             body.ApplyCentralForce(total); body.ApplyTorque(torque); LastCombinedForce += total; LastCombinedTorque += torque;
         }
         var tank = bodies[TankId]; float impact = tank.TakeImpact();
-        if (tankState != FishTankState.Broken && impact >= 2 && elapsed - lastTankHit >= 1)
+        if (!retired.Contains(TankId) && tankState != FishTankState.Broken && impact >= 2 && elapsed - lastTankHit >= 1)
         {
             lastTankHit = elapsed; tankState++;
             if (tankState == FishTankState.Broken)
@@ -226,7 +251,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
             Queue(GameplayEventKind.CargoConditionChanged, TankId, null, new CargoConditionChangedPayload(TankId, new FishTankCondition(tankState), (uint)tankState));
         }
         var cage = bodies[CageId]; var chicken = bodies[ChickenId];
-        if (inCage && !escaping)
+        if (!retired.Contains(ChickenId) && inCage && !escaping)
         {
             chicken.GlobalTransform = cage.GlobalTransform;
             if (doorOpen && EscapePolicy())

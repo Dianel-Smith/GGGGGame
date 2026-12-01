@@ -21,6 +21,8 @@ public partial class GelAuthority : Node3D, IGelService
     public event Action<GameplayEvent>? GameplayEventRaised;
     public StateStamp Stamp => new(epoch, tick, revision);
     public IReadOnlyDictionary<ulong, RigidBody3D> Blocks => blocks;
+    public uint InitialEpoch { init => epoch = value; }
+    public float WorldRadiusM { get; init; } = 50;
     private uint epoch = 1, revision;
     private ulong tick, nextId = 10000, eventId;
     private readonly Dictionary<ulong, GelGunSnapshot> guns = new();
@@ -264,7 +266,7 @@ public partial class GelAuthority : Node3D, IGelService
         }
         foreach (var pair in blocks)
         {
-            if (!pair.Value.GlobalPosition.IsFinite() || pair.Value.GlobalPosition.Length() > 50)
+            if (!pair.Value.GlobalPosition.IsFinite() || ToLocal(pair.Value.GlobalPosition).Length() > WorldRadiusM)
             {
                 if (pending.ContainsKey(pair.Key)) EndRecovery(pair.Key, ResultCode.Cancelled);
                 RemoveLinks(pair.Key, "OutOfBounds"); pair.Value.GlobalPosition = GlobalPosition + Vector3.Up;

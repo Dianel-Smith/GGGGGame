@@ -16,7 +16,8 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
     public event Action<string, StateStamp>? VehicleChanged;
-    public StateStamp Stamp => new(1, tick, revision);
+    public uint RoundEpoch { get; init; } = 1;
+    public StateStamp Stamp => new(RoundEpoch, tick, revision);
     private ulong tick, inputTick;
     private uint revision;
     private double inputAge = 1, hornCooldown;
@@ -104,7 +105,7 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     }
     private void Command(CommandKey key, ulong vehicleId, Func<ResultCode> action, string kind)
     {
-        ResultCode code = key.RoundEpoch != 1 ? ResultCode.InvalidRound : Player(key.PlayerId) == null ? ResultCode.InvalidActor :
+        ResultCode code = key.RoundEpoch != RoundEpoch ? ResultCode.InvalidRound : Player(key.PlayerId) == null ? ResultCode.InvalidActor :
             vehicleId != Id ? ResultCode.TargetMissing : ResultCode.Accepted;
         var id = (key.RoundEpoch, key.PlayerId, key.RequestId);
         if (code == ResultCode.Accepted && receipts.TryGetValue(id, out var old)) { CommandResolved?.Invoke(old); return; }
@@ -162,7 +163,7 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     }
     public void SubmitDriveInput(CommandKey key, ulong vehicleId, DriveInput value)
     {
-        if (key.RoundEpoch != 1 || vehicleId != Id || seats["driver"] != key.PlayerId || Player(key.PlayerId) == null ||
+        if (key.RoundEpoch != RoundEpoch || vehicleId != Id || seats["driver"] != key.PlayerId || Player(key.PlayerId) == null ||
             key.InputTick <= inputTick || !float.IsFinite(value.ForwardAxis) || !float.IsFinite(value.SteeringAxis)) return;
         inputTick = key.InputTick; inputAge = 0;
         input = new(Mathf.Clamp(value.ForwardAxis, -1, 1), Mathf.Clamp(value.SteeringAxis, -1, 1), value.HandbrakeHeld);
