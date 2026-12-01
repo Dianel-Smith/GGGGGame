@@ -13,6 +13,8 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     public const float EmptyMassKg = 1200;
     public Func<IEnumerable<PlayerSnapshot>> Players { get; set; } = () => Array.Empty<PlayerSnapshot>();
     public Func<IEnumerable<RigidBody3D>> CargoBodies { get; set; } = () => Array.Empty<RigidBody3D>();
+    public Func<bool> RecoveryBlocked { get; set; } = () => false;
+    public Action? BeforeRecovery { get; set; }
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
     public event Action<string, StateStamp>? VehicleChanged;
@@ -220,7 +222,35 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
         rampMesh.Visible = !ramp.Disabled;
         return ResultCode.Accepted;
     }, "DoorChanged");
-    public void RequestRoadsideRecovery(CommandKey key, ulong vehicleId) => Command(key, vehicleId, () => ResultCode.InvalidState, "E07NotImplemented");
+    public void RequestRoadsideRecovery(CommandKey key, ulong vehicleId) => Command(key, vehicleId, () =>
+    {
+        if (ActorPosition(key.PlayerId).DistanceTo(GlobalPosition) > 7) return ResultCode.OutOfReach;
+        if (LinearVelocity.Length() > .5f || AngularVelocity.Length() > .5f) return ResultCode.VehicleMoving;
+        if (GlobalBasis.Y.Dot(Vector3.Up) >= .3f) return ResultCode.InvalidState;
+        if (RecoveryBlocked() || Players().Any(p => p.SupportedVehicleId == Id && !seats.Values.Contains(p.PlayerId)))
+            return ResultCode.InvalidState;
+        var forward = new Vector3(-GlobalBasis.Z.X, 0, -GlobalBasis.Z.Z);
+        if (forward.LengthSquared() < .01f) forward = Vector3.Forward;
+        var orientation = Basis.LookingAt(forward.Normalized(), Vector3.Up);
+        foreach (var offset in new[] { Vector3.Zero, Vector3.Right * 6, Vector3.Left * 6, Vector3.Back * 8 })
+        {
+            Vector3 point = GlobalPosition + offset;
+            var ground = PhysicsRayQueryParameters3D.Create(point + Vector3.Up * 5, point + Vector3.Down * 8);
+            ground.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+            var hit = GetWorld3D().DirectSpaceState.IntersectRay(ground);
+            if (hit.Count == 0 || hit["normal"].AsVector3().Dot(Vector3.Up) < .9f) continue;
+            var origin = hit["position"].AsVector3() + Vector3.Up * .1f;
+            var space = new PhysicsShapeQueryParameters3D { Shape = new BoxShape3D { Size = new(3, 3.5f, 8.8f) },
+                Transform = new Transform3D(orientation, origin + Vector3.Up * 1.8f),
+                Exclude = new Godot.Collections.Array<Rid> { GetRid() }, Margin = .02f };
+            if (GetWorld3D().DirectSpaceState.IntersectShape(space).Count > 0) continue;
+            BeforeRecovery?.Invoke();
+            StopDriver(); GlobalTransform = new Transform3D(orientation, origin);
+            LinearVelocity = AngularVelocity = Vector3.Zero;
+            return ResultCode.Accepted;
+        }
+        return ResultCode.NoSafeExit;
+    }, "RoadsideRecovery");
 
     private (float Load, float Occupants, Vector3 Center) LoadState()
     {

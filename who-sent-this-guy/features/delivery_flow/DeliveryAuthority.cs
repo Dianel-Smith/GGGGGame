@@ -84,6 +84,13 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         AddChild(Economy);
         Incidents = new IncidentAuthority { Vehicle = Vehicle, Cargo = Cargo, Gel = Gel, SetStolen = SetStolen };
         AddChild(Incidents);
+        Vehicle.RecoveryBlocked = () =>
+            Cargo.TransportBodies.Any(b =>
+            {
+                var local = Vehicle.ToLocal(b.GlobalPosition);
+                return Math.Abs(local.X) < 2 && local.Y > 0 && local.Y < 4 && local.Z > -2 && local.Z < 5;
+            }) || Gel.ReadGelState().Connections.Count > 0;
+        Vehicle.BeforeRecovery = () => Incidents.Cancel("VehicleRecovery");
         Vehicle.CargoBodies = () => Cargo.TransportBodies;
         Gel.BindCargo(Cargo);
         Gel.RegisterTarget(VehicleAuthority.Id, Vehicle, point =>
