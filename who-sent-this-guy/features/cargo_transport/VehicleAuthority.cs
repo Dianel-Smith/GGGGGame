@@ -228,17 +228,32 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
             float mass = Math.Max(0, player.BodyMassKg); occupants += mass; total += mass;
             moment += mass * (seat.Key != null ? SeatPosition(seat.Key) : ToLocal(player.Pose.PositionM));
         }
-        foreach (var cargo in CargoBodies().Where(GodotObject.IsInstanceValid).DistinctBy(b => b.GetInstanceId()))
+        var cargoBodies = CargoBodies().Where(GodotObject.IsInstanceValid).DistinctBy(b => b.GetInstanceId()).ToArray();
+        foreach (var cargo in cargoBodies)
         {
             var local = ToLocal(cargo.GlobalPosition);
             if (Math.Abs(local.X) > 1.35f || local.Z < -1.55f || local.Z > 4.25f || local.Y < .7f || local.Y > 3.38f) continue;
-            var ray = PhysicsRayQueryParameters3D.Create(cargo.GlobalPosition, cargo.GlobalPosition + Vector3.Down * 3);
-            ray.Exclude = new Godot.Collections.Array<Rid> { cargo.GetRid() };
-            var support = GetWorld3D().DirectSpaceState.IntersectRay(ray);
-            if (support.Count == 0 || support["collider"].AsGodotObject() != this) continue;
+            if (!SupportedByVehicle(cargo, cargoBodies)) continue;
             load += cargo.Mass; total += cargo.Mass; moment += local * cargo.Mass;
         }
         return (load, occupants, moment / total);
+    }
+    private bool SupportedByVehicle(RigidBody3D cargo, RigidBody3D[] candidates)
+    {
+        var visited = new Godot.Collections.Array<Rid>();
+        for (int depth = 0; depth <= candidates.Length; depth++)
+        {
+            visited.Add(cargo.GetRid());
+            var ray = PhysicsRayQueryParameters3D.Create(cargo.GlobalPosition, cargo.GlobalPosition + Vector3.Down * 3);
+            ray.Exclude = visited;
+            var support = GetWorld3D().DirectSpaceState.IntersectRay(ray);
+            if (support.Count == 0) return false;
+            var collider = support["collider"].AsGodotObject();
+            if (collider == this) return true;
+            if (collider is not RigidBody3D lower || !candidates.Contains(lower) || visited.Contains(lower.GetRid())) return false;
+            cargo = lower;
+        }
+        return false;
     }
     public override void _PhysicsProcess(double delta)
     {
