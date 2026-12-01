@@ -12,6 +12,8 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     public Func<IEnumerable<PlayerSnapshot>> Players { get; set; } = () => Array.Empty<PlayerSnapshot>();
     // Escape conditions and door prerequisites remain B decisions. Disabled until a scene supplies a policy.
     public Func<bool> EscapePolicy { get; set; } = () => false;
+    public Func<IReadOnlyList<GelConnectionSnapshot>> GelConnections { get; set; } = () => Array.Empty<GelConnectionSnapshot>();
+    public event Action<ulong, string>? EntityInvalidated;
     public bool ReturnRequiresOpenDoor { get; set; } = true; // explicit test seed, not an adopted rule
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
@@ -113,7 +115,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
         CargoCondition? condition = id == CageId ? new ChickenCondition(ChickenId, inCage, Pose(bodies[ChickenId]), doorOpen, doorRevision) :
             id == TankId ? new FishTankCondition(tankState) : null;
         return new(id, id == CageId ? "chicken_cage" : id == TankId ? "fish_tank" : "bomb", null, Stamp, Pose(bodies[id]),
-            id == CageId ? 14 : bodies[id].Mass, ReadParticipants(id), Array.Empty<ulong>(), id == TankId && tankState == FishTankState.Broken ? 0 : 1,
+            id == CageId ? 14 : bodies[id].Mass, ReadParticipants(id), GelConnections().Where(l => CargoOf(l.EntityAId) == id || CargoOf(l.EntityBId) == id).Select(l => l.ConnectionId).ToArray(), id == TankId && tankState == FishTankState.Broken ? 0 : 1,
             condition, id == CageId ? conditionRevision : (uint)tankState, id == TankId && tankState == FishTankState.Broken ? CargoStatus.Destroyed : CargoStatus.Pending);
     }
     public void RequestGrab(CommandKey k, ulong cargo, Vector3 localPoint, ulong? target = null) => Command(k, cargo, () =>
@@ -216,7 +218,10 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
         {
             lastTankHit = elapsed; tankState++;
             if (tankState == FishTankState.Broken)
+            {
                 foreach (var actor in grips.Values.Where(g => g.CargoId == TankId).Select(g => g.PlayerId).ToArray()) Release(actor, "Broken");
+                EntityInvalidated?.Invoke(TankId, "CargoBroken");
+            }
             foreach (var mesh in tank.GetChildren().OfType<MeshInstance3D>()) mesh.MaterialOverride = new StandardMaterial3D { AlbedoColor = tankState == FishTankState.Broken ? Colors.DarkRed : Colors.OrangeRed };
             Queue(GameplayEventKind.CargoConditionChanged, TankId, null, new CargoConditionChangedPayload(TankId, new FishTankCondition(tankState), (uint)tankState));
         }
