@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using DeliveryGame.Contracts;
 using DeliveryGame.Transport;
+using DeliveryGame.Economy;
 using Godot;
 
 namespace DeliveryGame.DeliveryFlow;
@@ -21,6 +22,9 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     public VehicleAuthority Vehicle { get; private set; } = null!;
     public CargoAuthority Cargo { get; private set; } = null!;
     public GelAuthority Gel { get; private set; } = null!;
+    public EconomyAuthority Economy { get; private set; } = null!;
+    private long levelWallet = 50000;
+    private decimal levelFuel = 35m;
     public Action<GelAuthority>? ConfigureGuns { get; init; }
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
@@ -64,10 +68,18 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     }
     private void Spawn()
     {
-        Vehicle = new() { Players = Players, RoundEpoch = epoch };
+        Vehicle = new() { Players = Players, RoundEpoch = epoch, FuelLiters = levelFuel };
         Cargo = new() { Position = new(0, 0, 6.8f), Players = Players, RoundEpoch = epoch };
         Gel = new() { Players = Players, InitialEpoch = epoch, WorldRadiusM = 160 };
         AddChild(Vehicle); AddChild(Cargo); AddChild(Gel);
+        Economy = new()
+        {
+            Vehicle = Vehicle, Players = Players, InitialWalletFen = levelWallet,
+            OrderId = () => order,
+            StationPosition = id => id is "S" or "E" ? ToGlobal(yard.At(id)) : null,
+            Allowed = () => driving == null && node is "S" or "E"
+        };
+        AddChild(Economy);
         Vehicle.CargoBodies = () => Cargo.TransportBodies;
         Gel.BindCargo(Cargo);
         Gel.RegisterTarget(VehicleAuthority.Id, Vehicle, point =>
@@ -282,6 +294,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         if (lines.Count != Fees.Count) return;
         stopped = tick; phase = OrderPhase.Settled;
         settlement = Calculate(order!, Elapsed, DeadlineSeconds, lines.Values.ToArray(), packaging, LateStepSeconds, LateStepFen, PenaltyCap);
+        Economy.CreditSettlement(settlement);
         events.Add((GameplayEventKind.OrderSettled, null, new OrderSettledPayload(order!, settlement)));
     }
     private static long Round(decimal value) => decimal.ToInt64(decimal.Round(value, 0, MidpointRounding.AwayFromZero));
@@ -297,12 +310,14 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     public bool EnterNextLevel()
     {
         if (changing || phase != OrderPhase.Settled) return false;
+        levelWallet = Economy.WalletFen; levelFuel = Vehicle.FuelLiters;
         level++; Restart(); Publish(); return true;
     }
     private void Restart()
     {
         // Rebuild this local level's fixed pre-loading configuration, including the original cargo and guns.
-        foreach (Node child in new Node[] { Gel, Cargo, Vehicle }) { RemoveChild(child); child.QueueFree(); }
+        Economy.Interrupt();
+        foreach (Node child in new Node[] { Economy, Gel, Cargo, Vehicle }) { RemoveChild(child); child.QueueFree(); }
         epoch++; tick = 0; version = routeVersion = choiceVersion = 0;
         started = stopped = null; order = selected = null; driving = null; node = "S";
         dismissed = overdue = false; packaging = 0; choice = null; settlement = null; phase = OrderPhase.Loading;

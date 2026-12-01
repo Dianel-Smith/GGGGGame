@@ -17,6 +17,10 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     public event Action<StateStamp>? SnapshotChanged;
     public event Action<string, StateStamp>? VehicleChanged;
     public uint RoundEpoch { get; init; } = 1;
+    public decimal FuelLiters { get; set; } = 35m;
+    public decimal FuelCapacityLiters { get; init; } = 60m;
+    public decimal DrivingLitersPerSecond { get; init; } = .02m;
+    public decimal IdleLitersPerSecond { get; init; } = .003m;
     public StateStamp Stamp => new(RoundEpoch, tick, revision);
     private ulong tick, inputTick;
     private uint revision;
@@ -267,6 +271,10 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
         CenterOfMass = (new Vector3(0, .65f, 0) * EmptyMassKg + occupants.Aggregate(Vector3.Zero,
             (sum, p) => sum + SeatPosition(seats.First(s => s.Value == p.PlayerId).Key) * p.BodyMassKg)) / Mass;
         if (!seats["driver"].HasValue || inputAge > .3) { StopDriver(true); return; }
+        if (FuelLiters <= 0) { FuelLiters = 0; StopDriver(true); return; }
+        FuelLiters = Math.Max(0, FuelLiters - (decimal)delta *
+            (LinearVelocity.Length() > .5f ? DrivingLitersPerSecond : IdleLitersPerSecond));
+        if (FuelLiters <= 0) { StopDriver(true); return; }
         Brake = input.HandbrakeHeld || input.ForwardAxis < 0 ? 50 : 0;
         Steering = input.SteeringAxis * .45f;
         // VehicleBody3D points +Z by default; negative engine force drives the specified -Z front.
@@ -278,10 +286,10 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
         var load = LoadState();
         return new(Id, Stamp, new(GlobalPosition, GlobalBasis.GetRotationQuaternion(), LinearVelocity, AngularVelocity, revision),
             LinearVelocity.Length(), Mathf.RadToDeg(Mathf.Atan2(GlobalBasis.X.Y, GlobalBasis.Y.Y)), load.Load, load.Occupants,
-            EmptyMassKg + load.Load + load.Occupants, Mass, load.Center, seats["driver"].HasValue, Math.Abs(EngineForce) / 800, 0,
+            EmptyMassKg + load.Load + load.Occupants, Mass, load.Center, seats["driver"].HasValue && inputAge <= .3 && FuelLiters > 0, Math.Abs(EngineForce) / 800, 0,
             seats.Select(s => new SeatSnapshot(s.Key, s.Value, GlobalTransform * new Transform3D(Basis.Identity, SeatPosition(s.Key)),
                 new[] { ToGlobal(new Vector3(-2.2f, .1f, -3.1f)), ToGlobal(new Vector3(-2.2f, .1f, -2)) })).ToArray(),
             doors.Select(d => new DoorSnapshot(d.Key, d.Value.Open, d.Key.StartsWith("rear") ? latch ? DoorLatchState.Latched : DoorLatchState.Unlatched : null, d.Value.Revision)).ToArray(),
-            cruise, cruiseSpeed, (float)hornCooldown, 35, 60, GlobalBasis.Y.Dot(Vector3.Up) < .3f, false, false, "E07NotImplemented");
+            cruise, cruiseSpeed, (float)hornCooldown, FuelLiters, FuelCapacityLiters, GlobalBasis.Y.Dot(Vector3.Up) < .3f, false, false, "E07NotImplemented");
     }
 }
