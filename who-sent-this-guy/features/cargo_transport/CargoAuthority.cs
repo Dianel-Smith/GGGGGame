@@ -60,6 +60,32 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     private FishTankState tankState;
     private CollisionShape3D cageDoor = null!;
     private MeshInstance3D cageDoorMesh = null!;
+    public sealed record BodyCheckpoint(Transform3D Transform, Vector3 Velocity, Vector3 AngularVelocity,
+        float Mass, bool Freeze, uint Layer, uint Mask);
+    public sealed record Checkpoint(IReadOnlyDictionary<ulong, BodyCheckpoint> Bodies, bool InCage,
+        bool DoorOpen, bool Escaping, uint DoorRevision, uint ConditionRevision, FishTankState TankState);
+    public Checkpoint CaptureCheckpoint() => new(
+        bodies.ToDictionary(p => p.Key, p => new BodyCheckpoint(p.Value.GlobalTransform, p.Value.LinearVelocity,
+            p.Value.AngularVelocity, p.Value.Mass, p.Value.Freeze, p.Value.CollisionLayer, p.Value.CollisionMask)),
+        inCage, doorOpen, escaping, doorRevision, conditionRevision, tankState);
+    public void RestoreCheckpoint(Checkpoint state)
+    {
+        foreach (var pair in state.Bodies)
+        {
+            var body = bodies[pair.Key]; var saved = pair.Value;
+            body.Freeze = saved.Freeze; body.Mass = saved.Mass;
+            body.CollisionLayer = saved.Layer; body.CollisionMask = saved.Mask;
+            body.GlobalTransform = saved.Transform; body.LinearVelocity = saved.Velocity;
+            body.AngularVelocity = saved.AngularVelocity;
+        }
+        inCage = state.InCage; doorOpen = state.DoorOpen; escaping = state.Escaping;
+        doorRevision = state.DoorRevision; conditionRevision = state.ConditionRevision; tankState = state.TankState;
+        var basis = new Basis(Vector3.Up, doorOpen ? Mathf.Pi / 2 : 0);
+        cageDoor.Transform = cageDoorMesh.Transform = new(basis, new Vector3(-.37f, 0, .285f) + basis * new Vector3(.37f, 0, 0));
+        var tank = bodies[TankId];
+        foreach (var mesh in tank.GetChildren().OfType<MeshInstance3D>())
+            mesh.MaterialOverride = new StandardMaterial3D { AlbedoColor = tankState == FishTankState.Intact ? Colors.LightSkyBlue : tankState == FishTankState.Cracked ? Colors.OrangeRed : Colors.DarkRed };
+    }
     private static ulong CargoOf(ulong entity) => entity == ChickenId ? CageId : entity;
     private PoseState Pose(CargoBody body) => new(body.GlobalPosition, body.GlobalBasis.GetRotationQuaternion(), body.LinearVelocity, body.AngularVelocity, revision);
     private PlayerSnapshot? Player(ulong id) => Players().FirstOrDefault(p => p.PlayerId == id && p.LifeState == PlayerLifeState.Active);

@@ -212,7 +212,7 @@ public partial class OrderTest : Node3D
         {
             var camera = new Camera3D { Position = new(72, 115, 23), Current = true }; AddChild(camera); camera.LookAt(new(0, 0, -55));
             AddChild(new DirectionalLight3D { RotationDegrees = new(-55, -25, 0) });
-            world = new() { Players = () => actors.Values, DeadlineSeconds = 1, ConfigureGuns = g => g.RegisterGun(2, 22, Colors.Cyan) };
+            world = new() { Players = () => actors.Values, DeadlineSeconds = 1, ScheduleIncidents = false, ConfigureGuns = g => g.RegisterGun(2, 22, Colors.Cyan) };
             AddChild(world); world.CommandResolved += r => last = r;
             world.GameplayEventRaised += e =>
             {

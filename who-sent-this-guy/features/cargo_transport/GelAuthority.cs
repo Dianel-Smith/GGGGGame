@@ -234,12 +234,13 @@ public partial class GelAuthority : Node3D, IGelService
     public sealed record Checkpoint(GelStateSnapshot State);
     public Checkpoint CaptureCheckpoint() => new(ReadGelState() with { ActiveRecoveries = Array.Empty<GelRecoveryProgress>(),
         Guns = guns.Values.Select(g => g with { ReservedRecoverUnits = 0 }).ToArray() });
-    public void RestoreCheckpoint(Checkpoint checkpoint)
+    public void RestoreCheckpoint(Checkpoint checkpoint, bool advanceEpoch = true)
     {
         foreach (ulong gel in pending.Keys.ToArray()) EndRecovery(gel, ResultCode.Cancelled);
         foreach (var block in blocks.Values) { RemoveChild(block); block.QueueFree(); }
         blocks.Clear(); links.Clear(); firedBy.Clear(); recovered.Clear(); guns.Clear();
-        epoch++; tick = 0; revision = 0;
+        if (advanceEpoch) epoch++;
+        tick = 0; revision = 0;
         foreach (var gun in checkpoint.State.Guns) guns.Add(gun.GunId, gun with { ReservedRecoverUnits = 0 });
         foreach (var block in checkpoint.State.Blocks) { Spawn(block.GelId, block.Color, block.Pose); firedBy.Add(block.GelId, block.FiredByGunId); nextId = Math.Max(nextId, block.GelId + 1); }
         foreach (var link in checkpoint.State.Connections)

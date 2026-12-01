@@ -14,6 +14,7 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     public Func<IEnumerable<PlayerSnapshot>> Players { get; set; } = () => Array.Empty<PlayerSnapshot>();
     public Func<IEnumerable<RigidBody3D>> CargoBodies { get; set; } = () => Array.Empty<RigidBody3D>();
     public Func<bool> RecoveryBlocked { get; set; } = () => false;
+    public Func<IReadOnlyList<RigidBody3D>?> RecoveryGroup { get; set; } = () => Array.Empty<RigidBody3D>();
     public Action? BeforeRecovery { get; set; }
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
@@ -35,6 +36,27 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     private readonly Dictionary<string, Door> doors = new();
     private CollisionShape3D ramp = null!;
     private MeshInstance3D rampMesh = null!;
+    public sealed record DoorCheckpoint(bool Open, uint Revision);
+    public sealed record Checkpoint(Transform3D Transform, Vector3 Velocity, Vector3 AngularVelocity, decimal Fuel,
+        bool Latch, IReadOnlyDictionary<string, DoorCheckpoint> Doors, IReadOnlyDictionary<string, ulong?> Seats);
+    public Checkpoint CaptureCheckpoint() => new(GlobalTransform, LinearVelocity, AngularVelocity, FuelLiters, latch,
+        doors.ToDictionary(d => d.Key, d => new DoorCheckpoint(d.Value.Open, d.Value.Revision)),
+        new Dictionary<string, ulong?>(seats));
+    public void RestoreCheckpoint(Checkpoint state)
+    {
+        GlobalTransform = state.Transform; LinearVelocity = state.Velocity; AngularVelocity = state.AngularVelocity;
+        FuelLiters = state.Fuel; latch = state.Latch;
+        foreach (var entry in state.Seats) seats[entry.Key] = entry.Value;
+        foreach (var entry in state.Doors)
+        {
+            var door = doors[entry.Key];
+            var basis = new Basis(Vector3.Up, entry.Value.Open ? door.Angle : 0);
+            door.Shape.Transform = door.Mesh.Transform = new Transform3D(basis, door.Hinge + basis * door.Offset);
+            door.Open = entry.Value.Open; door.Revision = entry.Value.Revision;
+        }
+        ramp.Disabled = !(doors["rear_left"].Open && doors["rear_right"].Open);
+        rampMesh.Visible = !ramp.Disabled;
+    }
     private sealed class Door
     {
         public bool Open;
@@ -206,6 +228,10 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
         if (door.Open == open) return ResultCode.Accepted;
         if (doorId.StartsWith("rear") && latch) return ResultCode.InvalidState;
         if (LinearVelocity.Length() > .5f) return ResultCode.VehicleMoving;
+        return MoveDoor(door, open);
+    }, "DoorChanged");
+    private ResultCode MoveDoor(Door door, bool open)
+    {
         for (int i = 1; i <= 12; i++)
         {
             float angle = door.Angle * (open ? i / 12f : 1 - i / 12f);
@@ -221,7 +247,26 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
         ramp.Disabled = !(doors["rear_left"].Open && doors["rear_right"].Open);
         rampMesh.Visible = !ramp.Disabled;
         return ResultCode.Accepted;
-    }, "DoorChanged");
+    }
+    public bool TryIncidentOpenRear()
+    {
+        if (LinearVelocity.Length() > 1) return false;
+        if (latch)
+        {
+            latch = false;
+            doors["rear_left"].Revision++;
+            doors["rear_right"].Revision++;
+            revision++; SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke("RearLatchChanged", Stamp);
+        }
+        bool changed = false;
+        foreach (string name in new[] { "rear_left", "rear_right" })
+        {
+            var door = doors[name];
+            if (!door.Open && MoveDoor(door, true) == ResultCode.Accepted) changed = true;
+        }
+        if (changed) { revision++; SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke("DoorChanged", Stamp); }
+        return doors["rear_left"].Open && doors["rear_right"].Open;
+    }
     public void RequestRoadsideRecovery(CommandKey key, ulong vehicleId) => Command(key, vehicleId, () =>
     {
         if (ActorPosition(key.PlayerId).DistanceTo(GlobalPosition) > 7) return ResultCode.OutOfReach;
@@ -229,6 +274,10 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
         if (GlobalBasis.Y.Dot(Vector3.Up) >= .3f) return ResultCode.InvalidState;
         if (RecoveryBlocked() || Players().Any(p => p.SupportedVehicleId == Id && !seats.Values.Contains(p.PlayerId)))
             return ResultCode.InvalidState;
+        var group = RecoveryGroup();
+        if (group == null) return ResultCode.InvalidState;
+        var excluded = new Godot.Collections.Array<Rid> { GetRid() };
+        foreach (var body in group) excluded.Add(body.GetRid());
         var forward = new Vector3(-GlobalBasis.Z.X, 0, -GlobalBasis.Z.Z);
         if (forward.LengthSquared() < .01f) forward = Vector3.Forward;
         var orientation = Basis.LookingAt(forward.Normalized(), Vector3.Up);
@@ -242,10 +291,27 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
             var origin = hit["position"].AsVector3() + Vector3.Up * .1f;
             var space = new PhysicsShapeQueryParameters3D { Shape = new BoxShape3D { Size = new(3, 3.5f, 8.8f) },
                 Transform = new Transform3D(orientation, origin + Vector3.Up * 1.8f),
-                Exclude = new Godot.Collections.Array<Rid> { GetRid() }, Margin = .02f };
+                Exclude = excluded, Margin = .02f };
             if (GetWorld3D().DirectSpaceState.IntersectShape(space).Count > 0) continue;
+            var targetTransform = new Transform3D(orientation, origin);
+            var delta = targetTransform * GlobalTransform.AffineInverse();
+            bool clear = true;
+            foreach (var body in group)
+            foreach (var shape in body.GetChildren().OfType<CollisionShape3D>().Where(s => !s.Disabled))
+            {
+                var query = new PhysicsShapeQueryParameters3D { Shape = shape.Shape,
+                    Transform = delta * shape.GlobalTransform, Exclude = excluded, Margin = .005f };
+                if (GetWorld3D().DirectSpaceState.IntersectShape(query).Count > 0) clear = false;
+            }
+            if (!clear) continue;
             BeforeRecovery?.Invoke();
-            StopDriver(); GlobalTransform = new Transform3D(orientation, origin);
+            StopDriver();
+            foreach (var body in group)
+            {
+                body.GlobalTransform = delta * body.GlobalTransform;
+                body.LinearVelocity = body.AngularVelocity = Vector3.Zero;
+            }
+            GlobalTransform = targetTransform;
             LinearVelocity = AngularVelocity = Vector3.Zero;
             return ResultCode.Accepted;
         }

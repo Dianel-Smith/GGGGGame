@@ -53,7 +53,8 @@ public partial class IncidentAuthority : Node3D, IIncidentService
         if (stage != IncidentStage.Resolved || (!force && cooldown > 0) || definition is not ("ufo" or "tornado" or "cow_rider")) return false;
         type = definition; Center = center; reason = ""; target = null; approach = hornDelay = 0;
         riderStage = "Approach"; incidentId++; stage = IncidentStage.Warn; age = 0; startTick = tick;
-        cow = new RigidBody3D { Mass = 100, Position = ToLocal(center + Vector3.Right * 6 + Vector3.Up) };
+        var cowSpawn = definition == "cow_rider" ? Vehicle.ToGlobal(new Vector3(2.5f, 1, 7)) : center + Vector3.Right * 6 + Vector3.Up;
+        cow = new RigidBody3D { Mass = 100, Position = ToLocal(cowSpawn) };
         cow.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = new Vector3(1.5f, 1, 2) } });
         cow.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(1.5f, 1, 2) } });
         AddChild(cow);
@@ -125,20 +126,54 @@ public partial class IncidentAuthority : Node3D, IIncidentService
         if (age < Duration) return;
         if (stage == IncidentStage.Warn) SetStage(IncidentStage.Active);
         else if (stage == IncidentStage.Active) SetStage(IncidentStage.Recovery);
-        else { reason = "Completed"; SetStage(IncidentStage.Resolved); }
+        else { if (reason.Length == 0) reason = "Completed"; SetStage(IncidentStage.Resolved); }
     }
     private void Rider(double delta)
     {
-        if (cow == null || target.HasValue) return;
+        if (cow == null) return;
         hornDelay = Math.Max(0, hornDelay - delta);
         var rear = Vehicle.ToGlobal(new Vector3(0, 1, 5.5f));
         var offset = rear - cow.GlobalPosition;
         if (hornDelay > 0) return;
-        cow.ApplyCentralForce((offset * 200 - cow.LinearVelocity * 120).LimitLength(800));
+        cow.ApplyCentralForce((offset * 400 - cow.LinearVelocity * 160).LimitLength(2000));
         if (offset.Length() > 3) { riderStage = "Approach"; return; }
         var doors = Vehicle.ReadVehicle(VehicleAuthority.Id)!.Doors;
         bool open = doors.Where(d => d.DoorId.StartsWith("rear")).All(d => d.Open);
-        if (!open) { riderStage = "BlockedByDoors"; approach = 0; return; }
+        if (target.HasValue)
+        {
+            var cargo = Cargo.ReadCargo(target.Value);
+            if (!open || cargo == null || cargo.Participants.Count > 0 || cargo.GelConnectionIds.Count > 0)
+            {
+                target = null; approach = 0; riderStage = "Interrupted";
+                return;
+            }
+            var body = Cargo.Bodies[target.Value];
+            riderStage = "Dragging";
+            Vector3 destination = Vehicle.ToGlobal(new Vector3(0, 1, 7));
+            body.ApplyCentralForce(((destination - body.GlobalPosition) * 300 - body.LinearVelocity * 50).LimitLength(650));
+            if (Vehicle.ToLocal(body.GlobalPosition).Z > 5.3f && SetStolen(target.Value, true))
+            {
+                riderStage = "Escaping";
+                reason = "CargoTaken";
+                GameplayEventRaised?.Invoke(new(++eventId, Stamp, GameplayEventKind.CargoStolen,
+                    target.Value, null, body.GlobalPosition,
+                    new CargoStolenPayload(new IncidentLifecyclePayload(incidentId, type, stage, startTick, Duration, null),
+                        target.Value, "RecoverBeforeNextNode")));
+                SetStage(IncidentStage.Recovery);
+            }
+            return;
+        }
+        if (!open)
+        {
+            riderStage = "TryingLatch";
+            approach += delta;
+            if (approach >= 6)
+            {
+                if (Vehicle.TryIncidentOpenRear()) approach = 0;
+                else riderStage = "DoorObstructed";
+            }
+            return;
+        }
         riderStage = "TakingCargo";
         approach += delta;
         var candidate = Cargo.TransportBodies.Where(b =>
@@ -152,9 +187,6 @@ public partial class IncidentAuthority : Node3D, IIncidentService
         if (candidate == null) { approach = 0; riderStage = "NoLooseCargo"; return; }
         if (approach < 6) return;
         var id = Cargo.Bodies.First(x => x.Value == candidate).Key;
-        if (!SetStolen(id, true)) return;
-        target = id; riderStage = "Escaping";
-        candidate.ApplyCentralImpulse(Vehicle.GlobalBasis.Z * candidate.Mass * 2);
-        reason = "CargoTaken"; SetStage(IncidentStage.Recovery);
+        target = id; riderStage = "Dragging";
     }
 }

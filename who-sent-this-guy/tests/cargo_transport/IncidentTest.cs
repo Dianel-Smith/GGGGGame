@@ -17,6 +17,8 @@ public partial class IncidentTest : Node3D
     {
         try
         {
+            var camera=new Camera3D { Position=new(13,9,15), Current=true }; AddChild(camera); camera.LookAt(Vector3.Zero);
+            AddChild(new DirectionalLight3D { RotationDegrees=new(-60,-30,0) });
             world = new DeliveryAuthority(); AddChild(world); await Frames(90);
             var incidents=world.Incidents; var car=world.Vehicle;
             incidents.WarnSeconds=.2f; incidents.ActiveSeconds=1; incidents.RecoverySeconds=.3f; incidents.CooldownSeconds=0;

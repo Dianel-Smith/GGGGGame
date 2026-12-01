@@ -20,6 +20,8 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     public int LateStepSeconds { get; init; } = 30;
     public long LateStepFen { get; init; } = 2000;
     public decimal PenaltyCap { get; init; } = .8m;
+    public bool ScheduleIncidents { get; init; } = true;
+    public int IncidentLimit { get; init; } = 2;
     public VehicleAuthority Vehicle { get; private set; } = null!;
     public CargoAuthority Cargo { get; private set; } = null!;
     public GelAuthority Gel { get; private set; } = null!;
@@ -28,6 +30,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     private long levelWallet = 50000;
     private decimal levelFuel = 35m;
     public Action<GelAuthority>? ConfigureGuns { get; init; }
+    public Action<IReadOnlyList<PlayerSnapshot>>? RestorePlayers { get; init; }
     public event Action<CommandResolution>? CommandResolved;
     public event Action<StateStamp>? SnapshotChanged;
     public event Action<GameplayEvent>? GameplayEventRaised;
@@ -41,6 +44,8 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     private string node = "S";
     private string? order, selected;
     private RouteEdge? driving;
+    private string? scheduledEdge;
+    private int incidentCount;
     private uint epoch = 1, version, routeVersion, choiceVersion;
     private ulong tick, eventId;
     private ulong? started, stopped;
@@ -50,6 +55,9 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     private bool dismissed, overdue, changing;
     private long packaging;
     private long level = 1;
+    private sealed record PreparationCheckpoint(VehicleAuthority.Checkpoint Vehicle, CargoAuthority.Checkpoint Cargo,
+        GelAuthority.Checkpoint Gel, long Wallet, PlayerSnapshot[] Players);
+    private PreparationCheckpoint? preparation;
     private readonly string session = Guid.NewGuid().ToString("N");
     private StateStamp Stamp => new(epoch, tick, version);
     private float Elapsed => started.HasValue ? (float)((double)((stopped ?? tick) - started.Value) / Engine.PhysicsTicksPerSecond) : 0;
@@ -84,13 +92,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         AddChild(Economy);
         Incidents = new IncidentAuthority { Vehicle = Vehicle, Cargo = Cargo, Gel = Gel, SetStolen = SetStolen };
         AddChild(Incidents);
-        Vehicle.RecoveryBlocked = () =>
-            Cargo.TransportBodies.Any(b =>
-            {
-                var local = Vehicle.ToLocal(b.GlobalPosition);
-                return Math.Abs(local.X) < 2 && local.Y > 0 && local.Y < 4 && local.Z > -2 && local.Z < 5;
-            }) || Gel.ReadGelState().Connections.Any(link =>
-                link.EntityAId == VehicleAuthority.Id || link.EntityBId == VehicleAuthority.Id);
+        Vehicle.RecoveryGroup = GetRecoveryGroup;
         Vehicle.BeforeRecovery = () => Incidents.Cancel("VehicleRecovery");
         Vehicle.CargoBodies = () => Cargo.TransportBodies;
         Gel.BindCargo(Cargo);
@@ -100,6 +102,32 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
             return Math.Abs(p.X) < 1.3f && p.Z is > -1.5f and < 4.2f && Math.Abs(p.Y - .7f) < .05f;
         });
         ConfigureGuns?.Invoke(Gel);
+    }
+    private IReadOnlyList<RigidBody3D>? GetRecoveryGroup()
+    {
+        var entities = Cargo.TransportBodies.Where(b =>
+        {
+            var local = Vehicle.ToLocal(b.GlobalPosition);
+            return Math.Abs(local.X) < 1.4f && local.Y > .7f && local.Y < 3.38f && local.Z > -1.55f && local.Z < 4.25f;
+        }).ToDictionary(body => Cargo.Bodies.First(p => p.Value == body).Key, body => body);
+        if (entities.Keys.Any(id => Cargo.ReadCargo(id == CargoAuthority.ChickenId ? CargoAuthority.CageId : id)!
+            .Participants.Any(p => p.TargetEntityId == id))) return null;
+        var links = Gel.ReadGelState().Connections.Where(l => l.IsActive).ToArray();
+        var memberIds = entities.Keys.Append(VehicleAuthority.Id).ToHashSet();
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var link in links)
+            {
+                if (!memberIds.Contains(link.EntityAId) && !memberIds.Contains(link.EntityBId)) continue;
+                var other = memberIds.Contains(link.EntityAId) ? link.EntityBId : link.EntityAId;
+                if (memberIds.Contains(other)) continue;
+                if (!Gel.Blocks.TryGetValue(other, out var block)) return null;
+                memberIds.Add(other); entities.Add(other, block); changed = true;
+            }
+        } while (changed);
+        return entities.Values.ToArray();
     }
     public OrderSnapshot ReadOrder() => new(order, Stamp, phase, Fees.Keys.ToArray(), DeadlineSeconds, started, Elapsed,
         Math.Max(0, Elapsed - DeadlineSeconds), Ids(CargoStatus.Delivered), Ids(CargoStatus.Lost), Fees.Count, choice, settlement);
@@ -143,6 +171,8 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         if (!Parked) return ResultCode.OutOfReach;
         var seat = Vehicle.ReadVehicle(VehicleAuthority.Id)!.Seats.Single(s => s.SeatId == "driver");
         if (!Near(seat.SeatTransform.Origin, new(-3, 1, -3), 3)) return ResultCode.OutOfReach;
+        preparation = new(Vehicle.CaptureCheckpoint(), Cargo.CaptureCheckpoint(), Gel.CaptureCheckpoint(),
+            Economy.WalletFen, Players().ToArray());
         order = $"{session}-{level}-{epoch}"; Cargo.OrderId = order;
         phase = OrderPhase.InTransit; started = tick;
         events.Add((GameplayEventKind.OrderStarted, null, new OrderStartedPayload(order, tick)));
@@ -162,7 +192,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         selected = edgeId; routeVersion++;
         if (commit)
         {
-            path.Add(edgeId); driving = edge;
+            path.Add(edgeId); driving = edge; scheduledEdge = null;
             events.Add((GameplayEventKind.RouteCommitted, null, new RouteCommittedPayload(DeliveryYard.GraphId, node, edgeId, routeVersion)));
         }
         return ResultCode.Accepted;
@@ -180,10 +210,25 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
                 overdue = true; dirty = true;
                 events.Add((GameplayEventKind.OrderBecameOvertime, null, new OrderBecameOvertimePayload(order!, Elapsed - DeadlineSeconds)));
             }
+            if (ScheduleIncidents && driving != null && incidentCount < IncidentLimit &&
+                scheduledEdge != driving.EdgeId && driving.RiskTags.Count > 0)
+            {
+                var from = ToGlobal(yard.At(driving.FromNodeId));
+                var to = ToGlobal(yard.At(driving.ToNodeId));
+                var direction = to - from;
+                float progress = (Vehicle.GlobalPosition - from).Dot(direction) / direction.LengthSquared();
+                if (progress >= .35f && progress < .8f &&
+                    Incidents.Start(driving.RiskTags[0], Vehicle.GlobalPosition + direction.Normalized() * 12))
+                {
+                    scheduledEdge = driving.EdgeId;
+                    incidentCount++;
+                }
+            }
             if (driving != null && Near(Vehicle.GlobalPosition, yard.At(driving.ToNodeId), 4))
             {
                 node = driving.ToNodeId; driving = null; selected = null; routeVersion++; dirty = true;
                 if (node == "T") phase = OrderPhase.Unloading;
+                if (node is "E" or "T") Incidents.Cancel("ServiceArea");
                 foreach (var id in stolen.ToArray()) FinishCargo(id, false);
             }
             if (phase == OrderPhase.Unloading) dirty |= CheckReceiver();
@@ -323,10 +368,12 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     {
         if (changing || phase != OrderPhase.Settled) return false;
         levelWallet = Economy.WalletFen; levelFuel = Vehicle.FuelLiters;
-        level++; Restart(); Publish(); return true;
+        level++; preparation = null; Restart(); Publish(); return true;
     }
     private void Restart()
     {
+        var checkpoint = preparation;
+        if (checkpoint != null) { levelWallet = checkpoint.Wallet; levelFuel = checkpoint.Vehicle.Fuel; }
         // Rebuild this local level's fixed pre-loading configuration, including the original cargo and guns.
         Economy.Interrupt();
         Incidents.Cancel("RoundReset");
@@ -334,7 +381,15 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         epoch++; tick = 0; version = routeVersion = choiceVersion = 0;
         started = stopped = null; order = selected = null; driving = null; node = "S";
         dismissed = overdue = false; packaging = 0; choice = null; settlement = null; phase = OrderPhase.Loading;
+        incidentCount = 0; scheduledEdge = null;
         path.Clear(); lines.Clear(); receipts.Clear(); stolen.Clear(); stable.Clear(); events.Clear();
         Spawn();
+        if (checkpoint != null)
+        {
+            Vehicle.RestoreCheckpoint(checkpoint.Vehicle);
+            Cargo.RestoreCheckpoint(checkpoint.Cargo);
+            Gel.RestoreCheckpoint(checkpoint.Gel, false);
+            RestorePlayers?.Invoke(checkpoint.Players);
+        }
     }
 }
