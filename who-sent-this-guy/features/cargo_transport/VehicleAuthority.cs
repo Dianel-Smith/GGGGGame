@@ -111,14 +111,14 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     }
     private void Command(CommandKey key, ulong vehicleId, Func<ResultCode> action, string kind)
     {
+        var id = (key.RoundEpoch, key.PlayerId, key.RequestId);
+        if (key.RoundEpoch == RoundEpoch && receipts.TryGetValue(id, out var old)) { CommandResolved?.Invoke(old); return; }
         ResultCode code = key.RoundEpoch != RoundEpoch ? ResultCode.InvalidRound : Player(key.PlayerId) == null ? ResultCode.InvalidActor :
             vehicleId != Id ? ResultCode.TargetMissing : ResultCode.Accepted;
-        var id = (key.RoundEpoch, key.PlayerId, key.RequestId);
-        if (code == ResultCode.Accepted && receipts.TryGetValue(id, out var old)) { CommandResolved?.Invoke(old); return; }
         if (code == ResultCode.Accepted) code = action();
         if (code == ResultCode.Accepted) revision++;
         var result = new CommandResolution(key, code, vehicleId, Stamp, kind);
-        receipts[id] = result;
+        if (key.RoundEpoch == RoundEpoch) receipts[id] = result;
         if (code == ResultCode.Accepted) { SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke(kind, Stamp); }
         CommandResolved?.Invoke(result);
     }

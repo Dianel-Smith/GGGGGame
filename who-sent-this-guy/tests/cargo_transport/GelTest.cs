@@ -79,6 +79,10 @@ public partial class GelTest : Node3D
             Check(last?.Resolution.Code == ResultCode.Accepted && last.UnitsDelta == 1 && Gun(22).StoredUnits == 3 && Gun(22).ReservedRecoverUnits == 0 && service.ReadGelState().Connections.Count == 0, "atomic cross-player recovery clears links and credits once");
             var receipt = last; var confirmed = service.Stamp; service.RequestRecoverGel(recover);
             Check(last == receipt && service.Stamp == confirmed, "completed replay reuses original receipt");
+            players[2] = players[2] with { LifeState = PlayerLifeState.Disconnected };
+            service.RequestRecoverGel(recover);
+            Check(last == receipt && service.Stamp == confirmed, "completed recovery replay after disconnect preserves receipt");
+            Actor(2, new(0, 1, 2));
             service.RequestRecoverGel(new(Key(), 11, first, Gun(11).GunRevision)); Check(last?.Resolution.Code == ResultCode.GelAlreadyRecovered, "later loser sees already recovered"); Budget("race");
             ulong second = Fire(); var cancelRequest = Recover(second);
             service.RequestCancelGelRecovery(Key(2), cancelRequest.Key.RequestId);

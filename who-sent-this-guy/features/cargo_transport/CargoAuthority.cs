@@ -28,6 +28,7 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     private readonly Dictionary<ulong, GripParticipant> grips = new();
     private readonly Dictionary<ulong, double> ages = new(), overreach = new();
     private readonly Dictionary<(uint, ulong, ulong), CommandResolution> receipts = new();
+    private bool publishing;
     private readonly List<(GameplayEventKind Kind, ulong Entity, ulong? Actor, GameplayEventPayload Payload)> events = new();
     public string? OrderId { get; set; }
     private readonly Dictionary<ulong, CargoStatus> orderStatus = new();
@@ -97,24 +98,34 @@ public partial class CargoAuthority : Node3D, IPhysicsObjectService
     private void Queue(GameplayEventKind kind, ulong entity, ulong? actor, GameplayEventPayload payload) => events.Add((kind, entity, actor, payload));
     private void Publish()
     {
-        revision++; SnapshotChanged?.Invoke(Stamp);
         var pending = events.ToArray(); events.Clear();
-        foreach (var e in pending)
+        revision++;
+        publishing = true;
+        try
         {
-            GameplayEventPayload payload = e.Payload is CargoConditionChangedPayload changed
-                ? changed with { Condition = ReadCargo(changed.CargoId)!.Condition! } : e.Payload;
-            GameplayEventRaised?.Invoke(new(++eventId, Stamp, e.Kind, e.Entity, e.Actor, bodies[e.Entity].GlobalPosition, payload));
+            SnapshotChanged?.Invoke(Stamp);
+            foreach (var e in pending)
+            {
+                GameplayEventPayload payload = e.Payload is CargoConditionChangedPayload changed
+                    ? changed with { Condition = ReadCargo(changed.CargoId)!.Condition! } : e.Payload;
+                GameplayEventRaised?.Invoke(new(++eventId, Stamp, e.Kind, e.Entity, e.Actor, bodies[e.Entity].GlobalPosition, payload));
+            }
         }
+        finally { publishing = false; }
     }
     private void Command(CommandKey k, ulong cargoId, Func<ResultCode> action)
     {
-        ResultCode code = k.RoundEpoch != RoundEpoch ? ResultCode.InvalidRound : Player(k.PlayerId) == null ? ResultCode.InvalidActor : ResultCode.Accepted;
         var id = (k.RoundEpoch, k.PlayerId, k.RequestId);
-        if (code == ResultCode.Accepted && receipts.TryGetValue(id, out var cached)) { CommandResolved?.Invoke(cached); return; }
+        if (k.RoundEpoch == RoundEpoch && receipts.TryGetValue(id, out var cached)) { CommandResolved?.Invoke(cached); return; }
+        if (publishing) { Callable.From(() => Command(k, cargoId, action)).CallDeferred(); return; }
+        ResultCode code = k.RoundEpoch != RoundEpoch ? ResultCode.InvalidRound : Player(k.PlayerId) == null ? ResultCode.InvalidActor : ResultCode.Accepted;
         if (code == ResultCode.Accepted && ReadCargo(cargoId) == null) code = ResultCode.TargetMissing;
         if (code == ResultCode.Accepted) code = action();
+        var confirmed = code == ResultCode.Accepted ? new StateStamp(RoundEpoch, tick, revision + 1) : Stamp;
+        var result = new CommandResolution(k, code, cargoId, confirmed, null);
+        if (k.RoundEpoch == RoundEpoch) receipts[id] = result;
         if (code == ResultCode.Accepted) Publish();
-        var result = new CommandResolution(k, code, cargoId, Stamp, null); receipts[id] = result; CommandResolved?.Invoke(result);
+        CommandResolved?.Invoke(result);
     }
     private ResultCode Target(ulong cargo, ulong? target, out ulong entity)
     {

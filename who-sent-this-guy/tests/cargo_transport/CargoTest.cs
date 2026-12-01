@@ -44,7 +44,22 @@ public partial class CargoTest : Node3D
             Check(Chicken.InCage && service.TransportBodies.Sum(b => b.Mass) == 46, "initial chicken merged into cage mass exactly once");
             Check(ball.GetChildren().OfType<CollisionShape3D>().Single().Shape is SphereShape3D s && s.Radius == .325f, "sphere collider diameter 0.65 m");
             service.RequestGrab(Key(3), 200, Vector3.Zero, 201); Result(ResultCode.InvalidState, "in-cage chicken cannot be grabbed independently");
-            service.RequestGrab(Key(), 200, Vector3.Left * .2f); Result(ResultCode.Accepted, "first cage grip");
+            var firstGrab = Key();
+            bool repeated = false;
+            void ReplayDuringSnapshot(StateStamp _)
+            {
+                if (!repeated) { repeated = true; service.RequestGrab(firstGrab, 200, Vector3.Left * .2f); }
+            }
+            service.SnapshotChanged += ReplayDuringSnapshot;
+            service.RequestGrab(firstGrab, 200, Vector3.Left * .2f);
+            service.SnapshotChanged -= ReplayDuringSnapshot;
+            Result(ResultCode.Accepted, "first cage grip");
+            Check(repeated && service.ReadParticipants(200).Length == 1 && events.Count(e => e.Kind == GameplayEventKind.CargoGrabbed) == 1,
+                "snapshot callback retransmission reuses receipt without duplicate grip or event");
+            players[1] = players[1] with { LifeState = PlayerLifeState.Disconnected };
+            service.RequestGrab(firstGrab, 200, Vector3.Left * .2f);
+            Result(ResultCode.Accepted, "completed grip retransmission after disconnect returns original receipt");
+            Actor(1, cage.GlobalPosition + Vector3.Back);
             service.RequestGrab(Key(2), 200, Vector3.Right * .2f); Result(ResultCode.Accepted, "second independent grip point");
             service.RequestGrab(Key(3), 200, Vector3.Zero); Result(ResultCode.GripFull, "third grip on same entity rejected");
             service.RequestGrab(Key(), 300, Vector3.Zero); Result(ResultCode.OutOfReach, "target reach is checked before hand occupancy");

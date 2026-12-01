@@ -98,9 +98,15 @@ public partial class GelAuthority : Node3D, IGelService
     }
     private bool Begin(CommandKey key, ulong gunId, uint expected)
     {
+        if (key.RoundEpoch == epoch && results.TryGetValue(Key(key), out var cached))
+        { GelCommandResolved?.Invoke(cached); return false; }
         var code = key.RoundEpoch != epoch ? ResultCode.InvalidRound : Player(key.PlayerId) == null ? ResultCode.InvalidActor : ResultCode.Accepted;
-        if (code != ResultCode.Accepted) { Finish(key, code, gunId, null); return false; }
-        if (results.TryGetValue(Key(key), out var old)) { GelCommandResolved?.Invoke(old); return false; }
+        if (code != ResultCode.Accepted)
+        {
+            if (key.RoundEpoch != epoch) GelCommandResolved?.Invoke(new(new(key, code, null, Stamp, null), null, null, 0));
+            else Finish(key, code, gunId, null);
+            return false;
+        }
         if (inFlight.Contains(Key(key))) return false;
         if (pending.Values.Any(p => Key(p.Request.Key) == Key(key))) return false;
         if (cancelResults.ContainsKey(Key(key))) { CommandResolved?.Invoke(cancelResults[Key(key)]); return false; }

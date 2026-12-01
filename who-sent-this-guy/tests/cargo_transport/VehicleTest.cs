@@ -51,6 +51,9 @@ public partial class VehicleTest : Node3D
             car.RequestToggleCruise(Key(2), 100); Result(ResultCode.NotAuthorized, "non-driver cruise denied");
             var horn = Key(); car.RequestHorn(horn, 100); Result(ResultCode.Accepted, "horn cooldown starts");
             var hornStamp = State.Stamp; car.RequestHorn(horn, 100); Check(State.Stamp == hornStamp, "horn retransmission does not mutate state");
+            players[1] = players[1] with { LifeState = PlayerLifeState.Disconnected };
+            car.RequestHorn(horn, 100); Result(ResultCode.Accepted, "completed horn retransmission after disconnect returns original result");
+            Actor(1, new(-2, 1.3f, -3.1f));
             car.RequestHorn(Key(), 100); Result(ResultCode.Cooldown, "new horn request during cooldown rejected");
             var start = car.GlobalPosition;
             for (int i = 0; i < 180; i++) { car.SubmitDriveInput(Key(), 100, new(1, 0, false)); await Frames(1); }
