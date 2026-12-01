@@ -4,6 +4,7 @@ using System.Linq;
 using DeliveryGame.Contracts;
 using DeliveryGame.Transport;
 using DeliveryGame.Economy;
+using DeliveryGame.Incidents;
 using Godot;
 
 namespace DeliveryGame.DeliveryFlow;
@@ -23,6 +24,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     public CargoAuthority Cargo { get; private set; } = null!;
     public GelAuthority Gel { get; private set; } = null!;
     public EconomyAuthority Economy { get; private set; } = null!;
+    public IncidentAuthority Incidents { get; private set; } = null!;
     private long levelWallet = 50000;
     private decimal levelFuel = 35m;
     public Action<GelAuthority>? ConfigureGuns { get; init; }
@@ -80,6 +82,8 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
             Allowed = () => driving == null && node is "S" or "E"
         };
         AddChild(Economy);
+        Incidents = new IncidentAuthority { Vehicle = Vehicle, Cargo = Cargo, Gel = Gel, SetStolen = SetStolen };
+        AddChild(Incidents);
         Vehicle.CargoBodies = () => Cargo.TransportBodies;
         Gel.BindCargo(Cargo);
         Gel.RegisterTarget(VehicleAuthority.Id, Vehicle, point =>
@@ -317,7 +321,8 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     {
         // Rebuild this local level's fixed pre-loading configuration, including the original cargo and guns.
         Economy.Interrupt();
-        foreach (Node child in new Node[] { Economy, Gel, Cargo, Vehicle }) { RemoveChild(child); child.QueueFree(); }
+        Incidents.Cancel("RoundReset");
+        foreach (Node child in new Node[] { Incidents, Economy, Gel, Cargo, Vehicle }) { RemoveChild(child); child.QueueFree(); }
         epoch++; tick = 0; version = routeVersion = choiceVersion = 0;
         started = stopped = null; order = selected = null; driving = null; node = "S";
         dismissed = overdue = false; packaging = 0; choice = null; settlement = null; phase = OrderPhase.Loading;
