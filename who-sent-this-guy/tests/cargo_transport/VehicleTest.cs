@@ -10,6 +10,7 @@ namespace DeliveryGame.VehicleTests;
 
 public partial class VehicleTest : Node3D
 {
+    [Export] public PackedScene? TransportReplay { get; set; }
     private VehicleAuthority car = null!;
     private readonly Dictionary<ulong, PlayerSnapshot> players = new();
     private ulong request;
@@ -108,7 +109,10 @@ public partial class VehicleTest : Node3D
             players[1] = players[1] with { LifeState = PlayerLifeState.Disconnected };
             await Frames(2); Check(!State.CruiseEnabled && State.Seats.All(s => s.OccupantPlayerId != 1) && car.Brake > 0 && car.EngineForce == 0,
                 "driver disconnect clears seat and cruise and brakes safely");
-            GD.Print("E01_OK config=e01-seed-v1 simulated_players=1,2"); GetTree().Quit();
+            GD.Print("E01_OK config=e01-seed-v1 simulated_players=1,2");
+            if (TransportReplay == null) GetTree().Quit();
+            else if (GetTree().ChangeSceneToPacked(TransportReplay) != Error.Ok)
+                throw new InvalidOperationException("Cannot start the P1 transport replay");
         }
         catch (Exception e) { GD.PushError(e.ToString()); GetTree().Quit(1); }
     }
