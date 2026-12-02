@@ -5,6 +5,7 @@ using DeliveryGame.Contracts;
 using DeliveryGame.Transport;
 using DeliveryGame.Economy;
 using DeliveryGame.Incidents;
+using DeliveryGame.Session;
 using Godot;
 
 namespace DeliveryGame.DeliveryFlow;
@@ -27,6 +28,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
     public GelAuthority Gel { get; private set; } = null!;
     public EconomyAuthority Economy { get; private set; } = null!;
     public IncidentAuthority Incidents { get; private set; } = null!;
+    public SessionCommandKeys CommandKeys { get; } = new();
     private long levelWallet = 50000;
     private decimal levelFuel = 35m;
     public Action<GelAuthority>? ConfigureGuns { get; init; }
@@ -379,6 +381,7 @@ public partial class DeliveryAuthority : Node3D, IOrderService, IRouteService
         Incidents.Cancel("RoundReset");
         foreach (Node child in new Node[] { Incidents, Economy, Gel, Cargo, Vehicle }) { RemoveChild(child); child.QueueFree(); }
         epoch++; tick = 0; version = routeVersion = choiceVersion = 0;
+        CommandKeys.AdvanceRound(epoch);
         started = stopped = null; order = selected = null; driving = null; node = "S";
         dismissed = overdue = false; packaging = 0; choice = null; settlement = null; phase = OrderPhase.Loading;
         incidentCount = 0; scheduledEdge = null;

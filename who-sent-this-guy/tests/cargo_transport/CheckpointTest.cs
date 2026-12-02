@@ -13,7 +13,7 @@ public partial class CheckpointTest : Node3D
     private DeliveryAuthority world=null!;
     private ulong sequence;
     private CommandResolution? last;
-    private CommandKey Key(ulong id=1) => new(world.ReadOrder().Stamp.RoundEpoch,id,++sequence,sequence);
+    private CommandKey Key(ulong id=1) => world.CommandKeys.Create(id,++sequence);
     private void Actor(ulong id,Vector3 pos) => players[id]=new(id,world.ReadOrder().Stamp,new(pos,Quaternion.Identity,Vector3.Zero,Vector3.Zero,0),PlayerLifeState.Active,LocomotionMode.OnFoot,"standing",null,null,null,null,80);
     private async Task Frames(int n) { for(int i=0;i<n;i++) await ToSignal(GetTree(),SceneTree.SignalName.PhysicsFrame); }
     private static void Check(bool ok,string label) { if(!ok) throw new InvalidOperationException(label); GD.Print("PASS "+label); }
