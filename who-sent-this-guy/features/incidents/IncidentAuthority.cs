@@ -25,11 +25,14 @@ public partial class IncidentAuthority : Node3D, IIncidentService
     public float WindAcceleration { get; set; } = 3;
     public float UfoLiftFraction { get; set; } = .35f;
     public float CooldownSeconds { get; set; } = 45;
+    public float RiderEscapeDistance { get; set; } = 12;
+    public float RiderEscapeSeconds { get; set; } = 2;
+    public float RiderMaxSpeedMps { get; set; } = 4;
     private IncidentStage stage = IncidentStage.Resolved;
     private string type = "", reason = "";
     private ulong tick, startTick, incidentId, eventId;
     private uint revision;
-    private double age, cooldown, hornDelay, approach;
+    private double age, cooldown, hornDelay, approach, separation;
     private ulong? target;
     private RigidBody3D? cow;
     private string riderStage = "";
@@ -51,7 +54,7 @@ public partial class IncidentAuthority : Node3D, IIncidentService
     public bool Start(string definition, Vector3 center, bool force = false)
     {
         if (stage != IncidentStage.Resolved || (!force && cooldown > 0) || definition is not ("ufo" or "tornado" or "cow_rider")) return false;
-        type = definition; Center = center; reason = ""; target = null; approach = hornDelay = 0;
+        type = definition; Center = center; reason = ""; target = null; approach = hornDelay = separation = 0;
         riderStage = "Approach"; incidentId++; stage = IncidentStage.Warn; age = 0; startTick = tick;
         var cowSpawn = definition == "cow_rider" ? Vehicle.ToGlobal(new Vector3(2.5f, 1, 7)) : center + Vector3.Right * 6 + Vector3.Up;
         cow = new RigidBody3D { Mass = 100, Position = ToLocal(cowSpawn) };
@@ -134,9 +137,20 @@ public partial class IncidentAuthority : Node3D, IIncidentService
         hornDelay = Math.Max(0, hornDelay - delta);
         var rear = Vehicle.ToGlobal(new Vector3(0, 1, 5.5f));
         var offset = rear - cow.GlobalPosition;
-        if (hornDelay > 0) return;
+        separation = offset.Length() > RiderEscapeDistance ? separation + delta : 0;
+        if (separation >= RiderEscapeSeconds)
+        {
+            target = null;
+            riderStage = "LostContact";
+            reason = "VehicleEscaped";
+            SetStage(IncidentStage.Recovery);
+            return;
+        }
+        if (hornDelay > 0) { riderStage = "HornInterrupted"; return; }
+        var horizontal = new Vector3(cow.LinearVelocity.X, 0, cow.LinearVelocity.Z).LimitLength(RiderMaxSpeedMps);
+        cow.LinearVelocity = new Vector3(horizontal.X, cow.LinearVelocity.Y, horizontal.Z);
         cow.ApplyCentralForce((offset * 400 - cow.LinearVelocity * 160).LimitLength(2000));
-        if (offset.Length() > 3) { riderStage = "Approach"; return; }
+        if (offset.Length() > 3) { target = null; approach = 0; riderStage = "Approach"; return; }
         var doors = Vehicle.ReadVehicle(VehicleAuthority.Id)!.Doors;
         bool open = doors.Where(d => d.DoorId.StartsWith("rear")).All(d => d.Open);
         if (target.HasValue)
