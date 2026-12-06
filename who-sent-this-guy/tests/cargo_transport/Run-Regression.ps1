@@ -28,6 +28,7 @@ $cases = @(
     @{ Scene='recovery_test'; Marker='E07_EMPTY_OK' },
     @{ Scene='loaded_recovery_test'; Marker='E07_LOADED_OK' },
     @{ Scene='checkpoint_test'; Marker='E07_CHECKPOINT_OK' },
+    @{ Scene='ramp_stuck_test'; Marker='E07_STUCK_OK' },
     @{ Scene='driving_rollover_test'; Marker='E07_DRIVING_OK' }
 )
 

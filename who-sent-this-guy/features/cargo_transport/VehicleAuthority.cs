@@ -28,6 +28,9 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     private ulong tick, inputTick;
     private uint revision;
     private double inputAge = 1, hornCooldown;
+    private double stuckSeconds;
+    private bool RecoveryAvailable => (GlobalBasis.Y.Dot(Vector3.Up) < .3f || stuckSeconds >= 5) &&
+        LinearVelocity.Length() <= .5f && AngularVelocity.Length() <= .5f;
     private bool cruise, latch = true;
     private float cruiseSpeed;
     private DriveInput input;
@@ -271,7 +274,7 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     {
         if (ActorPosition(key.PlayerId).DistanceTo(GlobalPosition) > 7) return ResultCode.OutOfReach;
         if (LinearVelocity.Length() > .5f || AngularVelocity.Length() > .5f) return ResultCode.VehicleMoving;
-        if (GlobalBasis.Y.Dot(Vector3.Up) >= .3f) return ResultCode.InvalidState;
+        if (!RecoveryAvailable) return ResultCode.InvalidState;
         if (RecoveryBlocked() || Players().Any(p => p.SupportedVehicleId == Id && !seats.Values.Contains(p.PlayerId)))
             return ResultCode.InvalidState;
         var group = RecoveryGroup();
@@ -306,6 +309,7 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
             if (!clear) continue;
             BeforeRecovery?.Invoke();
             StopDriver();
+            stuckSeconds = 0;
             foreach (var body in group)
             {
                 body.GlobalTransform = delta * body.GlobalTransform;
@@ -359,6 +363,9 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
     public override void _PhysicsProcess(double delta)
     {
         tick++; inputAge += delta; hornCooldown = Math.Max(0, hornCooldown - delta);
+        bool tryingToDrive = seats["driver"].HasValue && inputAge <= .3 && input.ForwardAxis > .2f &&
+            !input.HandbrakeHeld && FuelLiters > 0;
+        stuckSeconds = tryingToDrive && LinearVelocity.Length() < .15f ? stuckSeconds + delta : 0;
         foreach (var seat in seats.Where(p => p.Value.HasValue && Player(p.Value.Value) == null).Select(p => p.Key).ToArray())
         { seats[seat] = null; if (seat == "driver") StopDriver(); revision++; SnapshotChanged?.Invoke(Stamp); VehicleChanged?.Invoke("OccupantDisconnected", Stamp); }
         // Dynamic cargo already exerts contact forces; do not add its mass to the chassis a second time.
@@ -386,6 +393,7 @@ public partial class VehicleAuthority : VehicleBody3D, IVehicleService
             seats.Select(s => new SeatSnapshot(s.Key, s.Value, GlobalTransform * new Transform3D(Basis.Identity, SeatPosition(s.Key)),
                 new[] { ToGlobal(new Vector3(-2.2f, .1f, -3.1f)), ToGlobal(new Vector3(-2.2f, .1f, -2)) })).ToArray(),
             doors.Select(d => new DoorSnapshot(d.Key, d.Value.Open, d.Key.StartsWith("rear") ? latch ? DoorLatchState.Latched : DoorLatchState.Unlatched : null, d.Value.Revision)).ToArray(),
-            cruise, cruiseSpeed, (float)hornCooldown, FuelLiters, FuelCapacityLiters, GlobalBasis.Y.Dot(Vector3.Up) < .3f, false, false, "E07NotImplemented");
+            cruise, cruiseSpeed, (float)hornCooldown, FuelLiters, FuelCapacityLiters, GlobalBasis.Y.Dot(Vector3.Up) < .3f,
+            false, RecoveryAvailable, RecoveryAvailable ? (GlobalBasis.Y.Dot(Vector3.Up) < .3f ? "RolledOver" : "Stuck") : null);
     }
 }
