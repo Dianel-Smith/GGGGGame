@@ -1,0 +1,13 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+
+PASS horn scenario starts
+PASS rider reached latch
+PASS horn interrupts rider
+PASS horn pauses latch progress
+PASS rider resumes after horn delay
+PASS interruption and cancellation preserve cargo
+PASS escape scenario starts
+EVASION result=VehicleEscaped distance=54.52329
+PASS driving creates lasting distance and ends pursuit
+PASS driven escape preserves cargo
+E06_EVASION_OK
