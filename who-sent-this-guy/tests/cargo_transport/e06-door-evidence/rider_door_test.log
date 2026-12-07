@@ -1,0 +1,12 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+
+PASS rider started
+PASS rider begins actual drag
+PASS driver interrupts with horn
+PASS driver exits vehicle
+PASS left door closes CommandResolution { Key = CommandKey { RoundEpoch = 1, PlayerId = 1, RequestId = 6, InputTick = 6 }, Code = Accepted, TargetId = 100, Stamp = StateStamp { RoundEpoch = 1, StateTick = 908, Revision = 7 }, ReasonKey = DoorChanged }
+PASS right door closes CommandResolution { Key = CommandKey { RoundEpoch = 1, PlayerId = 1, RequestId = 7, InputTick = 7 }, Code = Accepted, TargetId = 100, Stamp = StateStamp { RoundEpoch = 1, StateTick = 908, Revision = 8 }, ReasonKey = DoorChanged }
+PASS latch engages CommandResolution { Key = CommandKey { RoundEpoch = 1, PlayerId = 1, RequestId = 8, InputTick = 8 }, Code = Accepted, TargetId = 100, Stamp = StateStamp { RoundEpoch = 1, StateTick = 908, Revision = 9 }, ReasonKey = RearLatchChanged }
+PASS closing interrupts drag without confirming theft
+PASS both doors remain closed and latched during renewed attempt
+E06_DOOR_DEFENSE_OK
