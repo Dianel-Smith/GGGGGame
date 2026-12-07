@@ -24,6 +24,7 @@ $cases = @(
     @{ Scene='incident_test'; Marker='E06_PHYSICS_OK' },
     @{ Scene='rider_test'; Marker='RIDER_TEST_OK' },
     @{ Scene='rider_evasion_test'; Marker='E06_EVASION_OK' },
+    @{ Scene='rider_door_test'; Marker='E06_DOOR_DEFENSE_OK' },
     @{ Scene='rider_protection_test'; Marker='E06_GEL_PROTECTION_OK' },
     @{ Scene='schedule_test'; Marker='E06_SCHEDULE_OK' },
     @{ Scene='recovery_test'; Marker='E07_EMPTY_OK' },

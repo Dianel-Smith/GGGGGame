@@ -137,6 +137,18 @@ public partial class IncidentAuthority : Node3D, IIncidentService
         hornDelay = Math.Max(0, hornDelay - delta);
         var rear = Vehicle.ToGlobal(new Vector3(0, 1, 5.5f));
         var offset = rear - cow.GlobalPosition;
+        var doors = Vehicle.ReadVehicle(VehicleAuthority.Id)!.Doors;
+        bool open = doors.Where(d => d.DoorId.StartsWith("rear")).All(d => d.Open);
+        if (target.HasValue)
+        {
+            var cargo = Cargo.ReadCargo(target.Value);
+            if (!open || cargo == null || cargo.Participants.Count > 0 || cargo.GelConnectionIds.Count > 0)
+            {
+                target = null;
+                approach = 0;
+                riderStage = "Interrupted";
+            }
+        }
         separation = offset.Length() > RiderEscapeDistance ? separation + delta : 0;
         if (separation >= RiderEscapeSeconds)
         {
@@ -151,16 +163,8 @@ public partial class IncidentAuthority : Node3D, IIncidentService
         cow.LinearVelocity = new Vector3(horizontal.X, cow.LinearVelocity.Y, horizontal.Z);
         cow.ApplyCentralForce((offset * 400 - cow.LinearVelocity * 160).LimitLength(2000));
         if (offset.Length() > 3) { target = null; approach = 0; riderStage = "Approach"; return; }
-        var doors = Vehicle.ReadVehicle(VehicleAuthority.Id)!.Doors;
-        bool open = doors.Where(d => d.DoorId.StartsWith("rear")).All(d => d.Open);
         if (target.HasValue)
         {
-            var cargo = Cargo.ReadCargo(target.Value);
-            if (!open || cargo == null || cargo.Participants.Count > 0 || cargo.GelConnectionIds.Count > 0)
-            {
-                target = null; approach = 0; riderStage = "Interrupted";
-                return;
-            }
             var body = Cargo.Bodies[target.Value];
             riderStage = "Dragging";
             Vector3 destination = Vehicle.ToGlobal(new Vector3(0, 1, 7));
